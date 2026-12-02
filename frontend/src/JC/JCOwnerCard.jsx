@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
+import { useParams } from "react-router-dom";
 import { Autocomplete, Box, Button, Card, CardContent, Chip, Grid, TextField, Typography } from "@mui/material";
 import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
 import { serverBaseAddress } from "../Pages/APIPage";
@@ -9,10 +10,11 @@ const NO_STAFF = [];
 
 /**
  * Job card owner (in charge) and supporting staff, saved with the job card.
- * TS1: the Lab Manager or Administration assign anyone in TS1 Testing.
+ * TS1: the person who creates the job card is its owner; the Lab Manager or Administration
+ * can change it to anyone in TS1 Testing.
  * TS2 (lab="ts2", values passed in): the Lab Manager(EMI), the Lab Incharge or
  * Administration assign anyone in TS2 Testing; the owner is the job card's JC Incharge.
- * Others can take a job card that has no owner yet (and then choose their supporting staff).
+ * TS2: others can take a job card that has no owner yet. The owner chooses the supporting staff.
  */
 export default function JCOwnerCard({ lab = "ts1", owner, supportStaff, savedOwner, onOwnerChange, onSupportChange }) {
   // TS1 reads the job card store; TS2 passes its values in
@@ -21,6 +23,7 @@ export default function JCOwnerCard({ lab = "ts1", owner, supportStaff, savedOwn
   const storeSaved = useJobCardStore((s) => s.savedJcOwner);
   const storeSetOwner = useJobCardStore((s) => s.setJcOwner);
   const storeSetSupport = useJobCardStore((s) => s.setJcSupportStaff);
+  const { id: jcId } = useParams(); // TS1: /jobcard (new) or /jobcard/:id
   const external = lab !== "ts1";
   const jcOwner = external ? owner || "" : storeOwner;
   const jcSupportStaff = external ? supportStaff || NO_STAFF : storeSupport;
@@ -51,7 +54,13 @@ export default function JCOwnerCard({ lab = "ts1", owner, supportStaff, savedOwn
   );
   const roleOf = (name) => people.find((p) => p.name === name)?.role || "";
 
-  const canTake = !canAssign && !savedJcOwner; // no owner yet: anyone may take it
+  // TS1: the person creating the job card is its owner (only the Lab Manager / Admin change it).
+  // TS2: anyone may take a job card that has no owner yet.
+  const isNewTs1 = !external && !jcId;
+  const canTake = lab !== "ts1" && !canAssign && !savedJcOwner;
+  useEffect(() => {
+    if (isNewTs1 && me && !jcOwner) storeSetOwner(me); // TS1 only, so the store
+  }, [isNewTs1, me, jcOwner, storeSetOwner]);
   const canChangeStaff = canAssign || (jcOwner && jcOwner === me);
 
   return (
@@ -66,7 +75,8 @@ export default function JCOwnerCard({ lab = "ts1", owner, supportStaff, savedOwn
         </Box>
         <Typography variant="body2" color="text.secondary" mb={1.5}>
           The owner is in charge of this job card and responsible for all its tests. They may do the tests themselves or with the
-          supporting staff. {canAssign ? "You can assign it to anyone in your team." : `Only ${assigners} can assign it to someone else.`}
+          supporting staff. {lab === "ts1" ? "The person who creates the job card is its owner. " : ""}
+          {canAssign ? "You can assign it to anyone in your team." : `Only ${assigners} can change the owner.`}
         </Typography>
         <Grid container spacing={2} alignItems="center">
           <Grid item xs={12} md={5}>

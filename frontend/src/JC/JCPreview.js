@@ -17,13 +17,18 @@ import {
   Dialog,
   DialogTitle,
   IconButton,
-  Divider,
   Button,
   Grid,
   Box,
   Tooltip,
   Checkbox,
   CircularProgress,
+  Chip,
+  Stack,
+  Avatar,
+  DialogContent,
+  DialogActions,
+  TextField,
 } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
 import SouthEastIcon from "@mui/icons-material/SouthEast";
@@ -33,6 +38,18 @@ import AssignmentIcon from "@mui/icons-material/Assignment";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import DownloadIcon from "@mui/icons-material/Download";
 import AttachFileIcon from "@mui/icons-material/AttachFile";
+import BusinessIcon from "@mui/icons-material/Business";
+import DescriptionIcon from "@mui/icons-material/Description";
+import ScienceIcon from "@mui/icons-material/Science";
+import NotesIcon from "@mui/icons-material/Notes";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import Inventory2Icon from "@mui/icons-material/Inventory2";
+import FactCheckIcon from "@mui/icons-material/FactCheck";
+import PlaylistAddCheckIcon from "@mui/icons-material/PlaylistAddCheck";
+import EditIcon from "@mui/icons-material/Edit";
+import HistoryIcon from "@mui/icons-material/History";
+import PersonIcon from "@mui/icons-material/Person";
+import EventIcon from "@mui/icons-material/Event";
 import dayjs from "dayjs";
 import axios from "axios";
 
@@ -73,6 +90,61 @@ const formatDateTime = (dateString) => {
 
   return dateValue.format("DD/MM/YYYY HH:mm");
 };
+
+// Look of the preview window
+const BRAND = "#003366";
+const STATUS_COLOR = { Open: "warning", Running: "info", "Test Completed": "secondary", Closed: "success", Close: "success" };
+// The job card details in groups (labels as JCHome gives them)
+const DETAIL_GROUPS = [
+  { title: "Customer", icon: <BusinessIcon fontSize="small" />, labels: ["Company Name", "Company Address", "Customer Name", "Customer Email", "Contact Number", "Project Name"] },
+  {
+    title: "Job card",
+    icon: <DescriptionIcon fontSize="small" />,
+    labels: ["SRF Number", "SRF Date", "PO Number", "DC Number", "JC Open Date", "Item Received Date", "JC Created By", "JC Status", "JC Close Date"],
+  },
+  {
+    title: "Testing",
+    icon: <ScienceIcon fontSize="small" />,
+    labels: ["Test Category", "Test Discipline", "Sample Condition", "Type of Request", "Report Type", "Test Witnessed By", "Test Instructions"],
+  },
+];
+const sectionSx = { p: { xs: 1.5, sm: 2 }, mt: 2, borderRadius: 2, border: "1px solid", borderColor: "divider", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflowX: "auto" };
+const sectionTitleSx = { fontWeight: 700, color: BRAND, fontSize: "1.05rem", mb: 1.5, display: "flex", alignItems: "center", gap: 1 };
+const tableSx = {
+  minWidth: "100%",
+  "& tbody tr:nth-of-type(even)": { bgcolor: "rgba(0, 51, 102, 0.03)" },
+  "& tbody tr:hover": { bgcolor: "rgba(0, 102, 153, 0.07)" },
+  "& td": { borderColor: "rgba(0,0,0,0.06)" },
+};
+const isBlank = (v) => v === null || v === undefined || (typeof v === "string" && (!v.trim() || v.trim() === "undefined" || v.trim() === "null"));
+const nasChip = (v) =>
+  v ? <Chip size="small" variant="outlined" color={v === "Yes" ? "success" : v === "No" ? "error" : "default"} label={v} sx={{ height: 22 }} /> : "–";
+
+function DetailCard({ title, icon, items, wide = false }) {
+  if (!items.length) return null;
+  return (
+    <Grid item xs={12} md={wide ? 12 : 4}>
+      <Paper sx={{ ...sectionSx, mt: 0, height: "100%" }}>
+        <Typography sx={sectionTitleSx}>
+          <Avatar sx={{ width: 28, height: 28, bgcolor: "rgba(0,51,102,0.08)", color: BRAND }}>{icon}</Avatar>
+          {title}
+        </Typography>
+        <Stack spacing={1.25}>
+          {items.map((d, i) => (
+            <Box key={i}>
+              <Typography variant="caption" color="text.secondary" sx={{ textTransform: "uppercase", letterSpacing: 0.4, fontWeight: 600 }}>
+                {d.label}
+              </Typography>
+              <Typography component="div" variant="body2" sx={{ fontWeight: 500, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>
+                {isBlank(d.value) ? <span style={{ color: "#9e9e9e" }}>–</span> : d.value}
+              </Typography>
+            </Box>
+          ))}
+        </Stack>
+      </Paper>
+    </Grid>
+  );
+}
 
 export default function JCPreview({
   open,
@@ -130,6 +202,27 @@ export default function JCPreview({
   useEffect(() => {
     refreshWorkflow();
   }, [refreshWorkflow]);
+
+  // Tests done only for R&D: "No report" with an optional reason (saved at once)
+  const [noReportFor, setNoReportFor] = useState(null); // the row being marked
+  const [noReportReason, setNoReportReason] = useState("");
+  const [noReportLocal, setNoReportLocal] = useState({}); // changes made in this window
+  const noReportOf = (row) => {
+    if (noReportLocal[row.id]) return noReportLocal[row.id];
+    const saved = (workflow?.noReports || []).find((n) => n.testDetailId === row.id);
+    return { noReport: !!saved, reason: saved?.reason || "" };
+  };
+  const saveNoReport = async (row, on, reason = "") => {
+    try {
+      await axios.put(`${serverBaseAddress}/api/ts1/tests/${row.id}/no-report`, { noReport: on, reason });
+      setNoReportLocal((m) => ({ ...m, [row.id]: { noReport: on, reason: on ? reason.trim() : "" } }));
+      setNoReportFor(null);
+      refreshWorkflow();
+      toast.success(on ? "Marked: no report needed (R&D)" : "The test needs a report again");
+    } catch (err) {
+      toast.error(errorText(err));
+    }
+  };
 
   const isTS1Testing = loggedInUserDepartment === "TS1 Testing";
   const isReportsAndScrutiny = loggedInUserDepartment === "Reports & Scrutiny";
@@ -194,11 +287,9 @@ export default function JCPreview({
   ];
 
   const tableHeaderStyle = {
-    backgroundColor: "#006699",
-    fontWeight: "bold",
-    textColor: "white",
+    background: "linear-gradient(90deg, #003366 0%, #006699 100%)",
   };
-  const tableCellStyle = { color: "white" };
+  const tableCellStyle = { color: "white", fontWeight: 600, whiteSpace: "nowrap", borderBottom: 0 };
 
   // const navigate = useNavigate();
 
@@ -604,39 +695,83 @@ export default function JCPreview({
         onClose={onClose}
         TransitionComponent={Transition}
         scroll="body"
+        PaperProps={{ sx: { bgcolor: "#f4f6fa" } }}
       >
-        <DialogTitle sx={{ color: "#003366" }}>
-          <Typography variant="h5" align="center" sx={{ color: "#003366" }}>
-            {" "}
-            JC Number: {jcNumber}{" "}
-          </Typography>
-        </DialogTitle>
-
-        <IconButton
-          aria-label="close"
-          onClick={onClose}
+        {/* Header: JC number, customer, status, owner */}
+        <DialogTitle
           sx={{
-            position: "absolute",
-            right: 8,
-            top: 8,
-            color: (theme) => theme.palette.grey[500],
+            position: "sticky",
+            top: 0,
+            zIndex: 3,
+            p: 0,
+            color: "white",
+            background: "linear-gradient(120deg, #002244 0%, #003366 45%, #006699 100%)",
+            boxShadow: "0 2px 10px rgba(0,0,0,0.2)",
           }}
         >
-          <CloseIcon />
-        </IconButton>
-        <Divider />
+          <Box sx={{ px: { xs: 2, sm: 3 }, py: { xs: 1.5, sm: 2 }, pr: 7 }}>
+            <Stack direction="row" alignItems="center" spacing={1.5}>
+              <Avatar sx={{ bgcolor: "rgba(255,255,255,0.15)", width: 44, height: 44, display: { xs: "none", sm: "flex" } }}>
+                <AssignmentIcon />
+              </Avatar>
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="overline" sx={{ opacity: 0.75, lineHeight: 1.2 }}>
+                  {jcCategory || "TS1"} job card
+                </Typography>
+                <Typography variant="h5" sx={{ fontWeight: 700, lineHeight: 1.2, wordBreak: "break-all" }}>
+                  {jcNumber}
+                </Typography>
+                {jobcard?.company_name && (
+                  <Typography variant="body2" sx={{ opacity: 0.85 }} noWrap>
+                    {jobcard.company_name}
+                  </Typography>
+                )}
+              </Box>
+            </Stack>
+            <Stack direction="row" spacing={1} sx={{ mt: 1.25, flexWrap: "wrap", rowGap: 1 }}>
+              {jcStatus && <Chip size="small" color={STATUS_COLOR[jcStatus] || "default"} label={jcStatus} sx={{ fontWeight: 700 }} />}
+              {jobcard?.jc_owner && (
+                <Chip size="small" icon={<PersonIcon sx={{ color: "white !important" }} />} label={`Owner: ${jobcard.jc_owner}`} sx={{ color: "white", bgcolor: "rgba(255,255,255,0.15)" }} />
+              )}
+              {jobcard?.jc_open_date && dayjs(jobcard.jc_open_date).isValid() && (
+                <Chip size="small" icon={<EventIcon sx={{ color: "white !important" }} />} label={`Opened ${dayjs(jobcard.jc_open_date).format("DD MMM YYYY")}`} sx={{ color: "white", bgcolor: "rgba(255,255,255,0.15)" }} />
+              )}
+              {testDetailsRows?.length > 0 && (
+                <Chip
+                  size="small"
+                  icon={<FactCheckIcon sx={{ color: "white !important" }} />}
+                  label={`${testDetailsRows.filter((r) => r.endDate).length} of ${testDetailsRows.length} tests ended`}
+                  sx={{ color: "white", bgcolor: "rgba(255,255,255,0.15)" }}
+                />
+              )}
+            </Stack>
+          </Box>
+          <IconButton
+            aria-label="close"
+            onClick={onClose}
+            sx={{ position: "absolute", right: 12, top: 12, color: "white", bgcolor: "rgba(255,255,255,0.12)", "&:hover": { bgcolor: "rgba(255,255,255,0.25)" } }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
 
-        <Grid container spacing={2} sx={{ padding: 2, mb: 1 }}>
-          {primaryJCDetails.map((option, index) => (
-            <Grid item xs={12} sm={6} key={index}>
-              <Typography variant="body1">
-                <strong>{option.label.split(": ")[0]}:</strong> {option.value}
-              </Typography>
+        <Box sx={{ px: { xs: 1, sm: 3 }, pt: 2, pb: 3, maxWidth: 1600, mx: "auto" }}>
+        {/* Job card details, in groups */}
+        {(() => {
+          const details = (primaryJCDetails || []).map((d) => ({ ...d, label: String(d.label).split(": ")[0] }));
+          const used = new Set(DETAIL_GROUPS.flatMap((g) => g.labels).concat("Observations"));
+          const observations = details.find((d) => d.label === "Observations");
+          const other = details.filter((d) => !used.has(d.label));
+          return (
+            <Grid container spacing={2}>
+              {DETAIL_GROUPS.map((g) => (
+                <DetailCard key={g.title} title={g.title} icon={g.icon} items={g.labels.map((l) => details.find((d) => d.label === l)).filter(Boolean)} />
+              ))}
+              {other.length > 0 && <DetailCard title="Other details" icon={<InfoOutlinedIcon fontSize="small" />} items={other} wide />}
+              {observations && <DetailCard title="Observations" icon={<NotesIcon fontSize="small" />} items={[{ ...observations, label: "Notes and findings" }]} wide />}
             </Grid>
-          ))}
-        </Grid>
-
-        <Divider />
+          );
+        })()}
 
         {/* Job card checklist (TS1) */}
         {workflow && (
@@ -654,15 +789,16 @@ export default function JCPreview({
         {attachedFiles && attachedFiles.length > 0 && (
           <TableContainer
             component={Paper}
-            sx={{ padding: 2, mt: 2, backgroundColor: "#f5f5f0" }}
+            sx={sectionSx}
           >
-            <Typography variant="h6" align="center">
-              Attached Documents
-            </Typography>
+            <Typography sx={sectionTitleSx}>
+                    <AttachFileIcon fontSize="small" />
+                    Attached Documents
+                  </Typography>
             <Table
               size="small"
               aria-label="attached documents table"
-              sx={{ minWidth: "100%" }}
+              sx={tableSx}
             >
               <TableHead sx={tableHeaderStyle}>
                 <TableRow>
@@ -718,15 +854,16 @@ export default function JCPreview({
               {eutRows && eutRows.length > 0 && (
                 <TableContainer
                   component={Paper}
-                  sx={{ padding: 2, mt: 2, backgroundColor: "#f5f5f0" }}
+                  sx={sectionSx}
                 >
-                  <Typography variant="h6" align="center">
+                  <Typography sx={sectionTitleSx}>
+                    <Inventory2Icon fontSize="small" />
                     EUT Details
                   </Typography>
                   <Table
                     size="small"
                     aria-label="simple table"
-                    sx={{ minWidth: "100%" }}
+                    sx={tableSx}
                   >
                     <TableHead sx={tableHeaderStyle}>
                       <TableRow>
@@ -760,15 +897,16 @@ export default function JCPreview({
               {testRows && testRows.length > 0 && (
                 <TableContainer
                   component={Paper}
-                  sx={{ padding: 2, mt: 2, backgroundColor: "#f5f5f0" }}
+                  sx={sectionSx}
                 >
-                  <Typography variant="h6" align="center">
+                  <Typography sx={sectionTitleSx}>
+                    <PlaylistAddCheckIcon fontSize="small" />
                     Tests Requested
                   </Typography>
                   <Table
                     size="small"
                     aria-label="simple table"
-                    sx={{ minWidth: "100%" }}
+                    sx={tableSx}
                   >
                     <TableHead sx={tableHeaderStyle}>
                       <TableRow>
@@ -797,15 +935,16 @@ export default function JCPreview({
               {testDetailsRows && testDetailsRows.length > 0 && (
                 <TableContainer
                   component={Paper}
-                  sx={{ padding: 2, mt: 2, backgroundColor: "#f5f5f0" }}
+                  sx={sectionSx}
                 >
-                  <Typography variant="h6" align="center">
+                  <Typography sx={sectionTitleSx}>
+                    <FactCheckIcon fontSize="small" />
                     Tests Performed
                   </Typography>
                   <Table
                     size="small"
                     aria-label="simple table"
-                    sx={{ minWidth: "100%" }}
+                    sx={tableSx}
                   >
                     <TableHead sx={tableHeaderStyle}>
                       <TableRow>
@@ -832,8 +971,8 @@ export default function JCPreview({
                           <TableCell>{row.unit}</TableCell>
                           <TableCell>{row.testEndedBy}</TableCell>
                           <TableCell>{row.remarks}</TableCell>
-                          <TableCell>{row.photosOnNas || "–"}</TableCell>
-                          <TableCell>{row.graphsOnNas || "–"}</TableCell>
+                          <TableCell>{nasChip(row.photosOnNas)}</TableCell>
+                          <TableCell>{nasChip(row.graphsOnNas)}</TableCell>
                           <TableCell>{row.testReviewedBy}</TableCell>
                           {/* <TableCell>{row.reportPreparationStatus}</TableCell> */}
                           <TableCell>{row.testReportInstructions}</TableCell>
@@ -989,30 +1128,54 @@ export default function JCPreview({
                                     </Tooltip>
                                   )}
                               </Box>
-                            ) : (
-                              <Tooltip
-                                title={
-                                  row.endDate === null ||
-                                  Number(row.duration) === 0
-                                    ? "Complete the test to enable report generation"
-                                    : "Click to generate report"
-                                }
-                              >
-                                <span>
-                                  <Button
-                                    variant="contained"
-                                    onClick={() => handleGenerateReport(index)}
-                                    disabled={
-                                      row.endDate === null ||
-                                      Number(row.duration) === 0
-                                    }
-                                  >
-                                    Report
+                            ) : noReportOf(row).noReport ? (
+                              // R&D test: no test report needed
+                              <Box sx={{ maxWidth: 220 }}>
+                                <Chip size="small" color="secondary" variant="outlined" label="No report (R&D)" />
+                                {noReportOf(row).reason && (
+                                  <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>
+                                    {noReportOf(row).reason}
+                                  </Typography>
+                                )}
+                                {row.id && !disableEditButton && (
+                                  <Button size="small" sx={{ mt: 0.25 }} onClick={() => saveNoReport(row, false)}>
+                                    Report needed
                                   </Button>
-                                </span>
-                              </Tooltip>
+                                )}
+                              </Box>
+                            ) : (
+                              <Stack alignItems="center" spacing={0.25}>
+                                <Tooltip
+                                  title={
+                                    row.endDate === null ||
+                                    Number(row.duration) === 0
+                                      ? "Complete the test to enable report generation"
+                                      : "Click to generate report"
+                                  }
+                                >
+                                  <span>
+                                    <Button
+                                      variant="contained"
+                                      onClick={() => handleGenerateReport(index)}
+                                      disabled={
+                                        row.endDate === null ||
+                                        Number(row.duration) === 0
+                                      }
+                                    >
+                                      Report
+                                    </Button>
+                                  </span>
+                                </Tooltip>
+                                {row.id && !disableEditButton && (!jcCategory || jcCategory === "TS1") && !reportForRow(workflow?.reports || [], row.id) && (
+                                  <Tooltip title="Test done only for R&D: no test report is needed">
+                                    <Button size="small" color="secondary" sx={{ fontSize: 11, whiteSpace: "nowrap" }} onClick={() => { setNoReportFor(row); setNoReportReason(""); }}>
+                                      No report (R&D)
+                                    </Button>
+                                  </Tooltip>
+                                )}
+                              </Stack>
                             )}
-                            {workflow && (
+                            {workflow && !noReportOf(row).noReport && (
                               <Box sx={{ mt: 0.5 }}>
                                 <ReportStageButton
                                   compact
@@ -1039,8 +1202,28 @@ export default function JCPreview({
             </>
           )}
 
+        </Box>
+
         {/* Buttons for Edit/Update, View History, Download, and Close */}
-        <Box sx={{ display: "flex", justifyContent: "center", mt: 3 }}>
+        <Box
+          sx={{
+            position: "sticky",
+            bottom: 0,
+            zIndex: 3,
+            display: "flex",
+            justifyContent: "center",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 0.5,
+            pt: 1.25,
+            px: 1,
+            bgcolor: "rgba(255,255,255,0.92)",
+            backdropFilter: "blur(6px)",
+            borderTop: "1px solid",
+            borderColor: "divider",
+            boxShadow: "0 -2px 10px rgba(0,0,0,0.06)",
+          }}
+        >
           <Tooltip
             title={
               isClosedJc && !canEditClosed
@@ -1050,16 +1233,9 @@ export default function JCPreview({
           >
             <span>
               <Button
-                sx={{
-                  borderRadius: 3,
-                  mx: 0.5,
-                  mb: 1,
-                  bgcolor: "orange",
-                  color: "white",
-                  borderColor: "black",
-                }}
+                sx={{ borderRadius: 3, mx: 0.5, mb: 1, bgcolor: BRAND, "&:hover": { bgcolor: "#002244" } }}
                 variant="contained"
-                color="primary"
+                startIcon={<EditIcon />}
                 onClick={onEditJC}
                 disabled={disableEditButton}
               >
@@ -1070,15 +1246,9 @@ export default function JCPreview({
 
           {/* View History Button */}
           <Button
-            sx={{
-              borderRadius: 3,
-              mx: 0.5,
-              mb: 1,
-              bgcolor: "orange",
-              color: "white",
-              borderColor: "black",
-            }}
-            variant="contained"
+            sx={{ borderRadius: 3, mx: 0.5, mb: 1, color: BRAND, borderColor: BRAND }}
+            variant="outlined"
+            startIcon={<HistoryIcon />}
             onClick={() => setAuditHistoryOpen(true)}
           >
             View Change Log
@@ -1088,16 +1258,9 @@ export default function JCPreview({
           {editJc ? <JobCardComponent id={jcId} /> : null}
 
           <Button
-            sx={{
-              borderRadius: 3,
-              mx: 0.5,
-              mb: 1,
-              bgcolor: "orange",
-              color: "white",
-              borderColor: "black",
-            }}
-            variant="contained"
-            color="primary"
+            sx={{ borderRadius: 3, mx: 0.5, mb: 1, color: "text.secondary" }}
+            variant="text"
+            startIcon={<CloseIcon />}
             onClick={() => onClose()}
           >
             Close
@@ -1156,6 +1319,33 @@ export default function JCPreview({
           title="Attached Document"
         />
       )}
+
+      {/* R&D test: no report needed */}
+      <Dialog open={!!noReportFor} onClose={() => setNoReportFor(null)} maxWidth="xs" fullWidth>
+        <DialogTitle>No report needed (R&amp;D)</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ mb: 1.5 }}>
+            {noReportFor?.testName || "This test"}: no test report will be prepared. It is left out of the reports to prepare and of
+            "Final report issued for every test", so the job card can close without it.
+          </Typography>
+          <TextField
+            label="Remark / reason (optional)"
+            value={noReportReason}
+            onChange={(e) => setNoReportReason(e.target.value)}
+            fullWidth
+            multiline
+            minRows={2}
+            autoFocus
+            inputProps={{ maxLength: 1000 }}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setNoReportFor(null)}>Cancel</Button>
+          <Button variant="contained" color="secondary" onClick={() => saveNoReport(noReportFor, true, noReportReason)}>
+            Mark no report
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Audit History Dialog */}
       <AuditHistoryDialog

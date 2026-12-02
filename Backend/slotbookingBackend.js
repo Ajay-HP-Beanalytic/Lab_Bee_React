@@ -57,10 +57,73 @@ function slotBookingAPIs(app, io, labbeeUsers) {
     });
   });
 
+  // Chambers / equipment left out of the slot booking views (one shared list per lab: anyone
+  // can tick or untick them; by default every chamber is shown). Stored as the hidden ones so a
+  // new chamber in the calibration list shows up on its own.
+  const SLOT_LABS = ["ts1", "emi"];
+  const hiddenReady = db
+    .promise()
+    .query(
+      `CREATE TABLE IF NOT EXISTS slot_booking_hidden_chambers (
+        lab VARCHAR(10) NOT NULL,
+        chamber VARCHAR(150) NOT NULL,
+        hidden_by VARCHAR(100) NULL,
+        hidden_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (lab, chamber)
+      ) COMMENT='Chambers / equipment not shown in slot booking'`,
+    )
+    .catch((err) => console.error("slot_booking_hidden_chambers table error:", err));
+
+  const slotUser = async (req) => {
+    const { accessOf } = require("./access/accessControl");
+    const access = await accessOf(req.session?.user_id);
+    if (!access) throw Object.assign(new Error("Please log in again"), { status: 401 });
+    return access;
+  };
+
+  app.get("/api/slot-booking/hidden-chambers", async (req, res) => {
+    try {
+      await slotUser(req);
+      const lab = SLOT_LABS.includes(req.query.lab) ? req.query.lab : "ts1";
+      await hiddenReady;
+      const [rows] = await db.promise().query("SELECT chamber FROM slot_booking_hidden_chambers WHERE lab = ?", [lab]);
+      res.json({ hidden: rows.map((r) => r.chamber) });
+    } catch (err) {
+      if (!err.status) console.error("Hidden chambers error:", err);
+      res.status(err.status || 500).json({ message: err.status ? err.message : "Could not load the chamber list" });
+    }
+  });
+
+  app.put("/api/slot-booking/hidden-chambers", async (req, res) => {
+    let conn;
+    try {
+      const access = await slotUser(req);
+      const lab = SLOT_LABS.includes(req.body?.lab) ? req.body.lab : null;
+      if (!lab) return res.status(400).json({ message: "Which slot booking?" });
+      const hidden = [...new Set((Array.isArray(req.body?.hidden) ? req.body.hidden : []).map((c) => String(c || "").trim().slice(0, 150)).filter(Boolean))].slice(0, 1000);
+      await hiddenReady;
+      conn = await db.promise().getConnection();
+      await conn.beginTransaction();
+      await conn.query("DELETE FROM slot_booking_hidden_chambers WHERE lab = ?", [lab]);
+      if (hidden.length) {
+        await conn.query("INSERT INTO slot_booking_hidden_chambers (lab, chamber, hidden_by) VALUES ?", [hidden.map((c) => [lab, c, access.user.name])]);
+      }
+      await conn.commit();
+      res.json({ hidden });
+    } catch (err) {
+      if (conn) await conn.rollback().catch(() => {});
+      if (!err.status) console.error("Hidden chambers save error:", err);
+      res.status(err.status || 500).json({ message: err.status ? err.message : "Could not save the chamber list" });
+    } finally {
+      if (conn) conn.release();
+    }
+  });
+
   // API to fetch the chambers list to display in the slot-booking:
   app.get("/api/getChambersList", (req, res) => {
     // const getChambersList = `SELECT id, chamber_name FROM chambers_list `;
-    const getChambersList = `SELECT id, chamber_id FROM chamber_calibration WHERE chamber_status = 'Good' AND chamber_id IS NOT NULL `;
+    // chamber_name too: the slot booking search finds chambers by name as well as by id
+    const getChambersList = `SELECT id, chamber_id, chamber_name FROM chamber_calibration WHERE chamber_status = 'Good' AND chamber_id IS NOT NULL `;
     db.query(getChambersList, (error, result) => {
       res.send(result);
     });

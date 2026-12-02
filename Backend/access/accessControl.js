@@ -22,7 +22,7 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 const MENU_KEYS = [
   "home", "org_docs",
   "rfq_inbox", "rfq_dashboard", "future_scope", "quotations", "quotation_essentials", "marketing",
-  "ts1_jobcards", "ts1_jc_allocation", "ts1_reports", "ts1_slot_booking", "ts1_chambers", "ts1_breakdowns", "ts1_hours", "ts1_jc_essentials",
+  "ts1_jobcards", "ts1_jc_allocation", "ts1_reports", "ts1_slot_booking", "ts1_chambers", "ts1_breakdowns", "ts1_hours", "ts1_jc_essentials", "ts1_jc_settings",
   "ts2_jobcards", "ts2_jc_allocation", "ts2_slot_booking", "ts2_calibration",
   "nabl_scope", "test_types", "test_pricing", "chamber_specs", "test_durations",
   "projects",
@@ -104,16 +104,21 @@ async function ensureTables() {
 
 // Menu items added after the first run: given once to these departments (Administration
 // can change it in Users & Access afterwards). Skipped when anyone already has the item.
+// [key, departments, roles]
 const NEW_MENUS = [
   ["ts1_jc_allocation", ["TS1 Testing"]],
   ["ts2_jc_allocation", ["TS2 Testing"]],
+  // JC Settings: the Lab Manager (Administration always has every menu)
+  ["ts1_jc_settings", [], ["Lab Manager"]],
 ];
 async function grantNewMenus() {
-  for (const [key, departments] of NEW_MENUS) {
+  for (const [key, departments, roles = []] of NEW_MENUS) {
     const [given] = await query("SELECT 1 AS x FROM labbee_menu_access WHERE menu_key = ? LIMIT 1", [key]);
     if (given) continue;
-    const depts = await query("SELECT id FROM labbee_departments WHERE name IN (?)", [departments]);
+    const depts = departments.length ? await query("SELECT id FROM labbee_departments WHERE name IN (?)", [departments]) : [];
     for (const d of depts) await query("INSERT IGNORE INTO labbee_menu_access (subject_type, subject_id, menu_key) VALUES ('department', ?, ?)", [d.id, key]);
+    const roleRows = roles.length ? await query("SELECT id FROM labbee_roles WHERE name IN (?)", [roles]) : [];
+    for (const r of roleRows) await query("INSERT IGNORE INTO labbee_menu_access (subject_type, subject_id, menu_key) VALUES ('role', ?, ?)", [r.id, key]);
   }
 }
 

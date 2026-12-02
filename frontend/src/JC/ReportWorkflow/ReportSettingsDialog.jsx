@@ -199,11 +199,9 @@ function ChecklistTab({ canManage }) {
 
   return (
     <>
-      {section(
-        "jobcard",
-        "Job card checklist",
-        "Shown on every TS1 job card. Every item that is turned on must be done before the job card can be closed; the Lab Manager's review is done by closing it (status Closed and closed date). Turn an item off if it doesn't apply."
-      )}
+      <Alert severity="info" sx={{ mb: 2 }}>
+        The job card checklist (step 1 before Test Completed, step 2 before closing) is now in TS1 → JC Settings, for the Lab Manager and Administration.
+      </Alert>
       {section("report", "Report checks", "Ticked for each report. Required checks must be done before its final report is issued.")}
     </>
   );
@@ -370,7 +368,7 @@ export default function ReportSettingsDialog({ open, onClose, canManage }) {
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle>Report settings</DialogTitle>
       <Tabs value={tab} onChange={(e, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ px: 3 }}>
-        <Tab label="Checklists" />
+        <Tab label="Report checks" />
         <Tab label="Signatories" />
         <Tab label="Report images" />
         <Tab label="Teams & due dates" />

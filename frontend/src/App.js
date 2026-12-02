@@ -56,6 +56,7 @@ import JCPrintPage from "./JC/JCPrintPage";
 import PublicReportPage from "./JC/ReportWorkflow/PublicReportPage";
 import ReportsBoard from "./JC/ReportWorkflow/ReportsBoard";
 import ChamberBreakdowns from "./JC/Breakdowns/ChamberBreakdowns";
+import JCSettings from "./JC/JCSettings";
 import JobCardsInsights from "./JC/Dashboards/JobCardsInsights";
 import JCAllocation from "./JC/JCAllocation";
 import ReportsInsights from "./JC/Dashboards/ReportsInsights";
@@ -262,6 +263,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <ReportsInsights />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="jc_settings"
+            element={
+              <ProtectedRoute>
+                <JCSettings />
               </ProtectedRoute>
             }
           />

@@ -54,6 +54,7 @@ const RenderTable = ({
   rowTemplate,
   setDeletedIds,
   getColumnOptions, // Optional callback for dynamic options
+  isCellDisabled, // Optional (column, row) => true to make a select read-only
 }) => {
   const { stepOneFormData, testPerformedTableRows } = useContext(EMIJCContext);
 
@@ -252,6 +253,7 @@ const RenderTable = ({
                           handleInputChange(rowIndex, column.id, e.target.value)
                         }
                         fullWidth
+                        disabled={!!isCellDisabled?.(column, row)}
                       >
                         {(() => {
                           // Use dynamic options if callback is provided, otherwise use static options
@@ -440,6 +442,13 @@ const RenderTable = ({
                           control={<Radio size="small" color="error" />}
                           label="No"
                         />
+                        <Tooltip title="Not applicable: no uploads needed for this test">
+                          <FormControlLabel
+                            value="NA"
+                            control={<Radio size="small" />}
+                            label="NA"
+                          />
+                        </Tooltip>
                       </RadioGroup>
                     ) : (
                       ""

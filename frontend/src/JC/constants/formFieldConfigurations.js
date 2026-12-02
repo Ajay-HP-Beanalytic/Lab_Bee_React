@@ -158,7 +158,7 @@ export const JC_METADATA_FIELDS = [
   },
   {
     name: "jcOpenDate",
-    label: "JC Open Date",
+    label: "JC Open Date *", // required to create the job card
     type: "datePicker",
     stateKey: "jcOpenDate",
     setterKey: "setJcOpenDate",
@@ -166,7 +166,7 @@ export const JC_METADATA_FIELDS = [
   },
   {
     name: "itemReceivedDate",
-    label: "Item Received Date",
+    label: "Item Received Date *", // required to create the job card
     type: "datePicker",
     stateKey: "itemReceivedDate",
     setterKey: "setItemReceivedDate",
@@ -178,7 +178,7 @@ export const JC_OBSERVATIONS_FIELD = [
   {
     name: "observations",
     label: "Observations",
-    type: "textArea",
+    type: "richText", // bold / italic / underline / lists (TipTap), stored as HTML
     stateKey: "observations",
     setterKey: "setObservations",
     width: "100%",
@@ -192,9 +192,13 @@ export const getJcStatusFields = (
   loggedInUserRole = "",
   jobcardStatus = null,
   editJc = false,
-  // Two-step closing: canCompleteTests = the job card owner, Lab Manager or Administration;
+  // Two-step closing: canCompleteTests = may set Test Completed (TS1: every user who can edit the JC);
   // savedStatus = the status as last saved
-  { canCompleteTests = loggedInUserRole === "Lab Manager", savedStatus = null, isAdmin = false } = {}
+  {
+    canCompleteTests = loggedInUserRole === "Lab Manager",
+    savedStatus = null,
+    isAdmin = false,
+  } = {},
 ) => {
   // The Lab Manager closes job cards; Administration may do everything they can
   const isLabManager = loggedInUserRole === "Lab Manager" || isAdmin;
@@ -204,14 +208,19 @@ export const getJcStatusFields = (
 
   // For non-Lab Manager users, show all status options when JC is closed (but field will be disabled)
   // For other statuses or Lab Manager, filter as before
-  // Step 1 (Test Completed) is set or taken back only by the job card owner / Lab Manager / Administration
+  // Step 1 (Test Completed) is set or taken back by those who canCompleteTests
   const testsCompletedSaved = savedStatus === "Test Completed";
-  const lockedForMe = (isClosed && !isLabManager) || (testsCompletedSaved && !canCompleteTests);
+  const lockedForMe =
+    (isClosed && !isLabManager) || (testsCompletedSaved && !canCompleteTests);
   const jcStatusOptions =
     isLabManager || isClosed
       ? JOB_CARD_OPTIONS.jcStatus
       : JOB_CARD_OPTIONS.jcStatus.filter(
-          (option) => option.id !== "Closed" && (option.id !== "Test Completed" || canCompleteTests || testsCompletedSaved),
+          (option) =>
+            option.id !== "Closed" &&
+            (option.id !== "Test Completed" ||
+              canCompleteTests ||
+              testsCompletedSaved),
         );
 
   return [
@@ -234,9 +243,9 @@ export const getJcStatusFields = (
       setterKey: "setJcStatus",
       width: "100%",
       options: jcStatusOptions, // Filtered based on user role
-      disabled: lockedForMe, // closed: Lab Manager only; Test Completed: owner / Lab Manager only
+      disabled: lockedForMe, // closed: Lab Manager only
       helperText: canCompleteTests
-        ? "Test Completed: step 1 (needs the test checklist done). Closed: step 2, by the Lab Manager once reports are issued."
+        ? "Test Completed: step 1, by any test engineer once the test checklist is done. Closed: step 2, by the Lab Manager once reports are issued."
         : "Test Completed is set by the job card owner or the Lab Manager.",
     },
 

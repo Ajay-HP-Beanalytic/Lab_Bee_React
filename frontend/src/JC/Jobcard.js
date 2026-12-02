@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -76,6 +76,7 @@ const Jobcard = () => {
   const { loggedInUser, loggedInUserDepartment, loggedInUserRole, access } = useContext(UserContext);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0); // loads the saved job card again
+  const keepStatusRef = useRef(null); // a refused status change, selected again after the reload
 
   const { activeStep, setActiveStep, editJc, jcStatus } = jobcardStore;
 
@@ -147,11 +148,18 @@ const Jobcard = () => {
                   ...row,
                   startDate: row.startDate ? dayjs(row.startDate) : null,
                   endDate: row.endDate ? dayjs(row.endDate) : null,
+                  // as saved: once set, only the Lab Manager / Admin can change these
+                  savedStartedBy: row.testStartedBy || "",
+                  savedEndedBy: row.testEndedBy || "",
                 }))
               : [{ id: 0, temporary: true }],
           );
           store.setReferanceDocs(res.data.attachments || []);
           store.setEditJc(true);
+          if (keepStatusRef.current) {
+            store.setJcStatus(keepStatusRef.current);
+            keepStatusRef.current = null;
+          }
           if (!reloadKey) store.setActiveStep(0); // a reload after saving keeps the step
         })
         .catch((error) => {
@@ -191,7 +199,9 @@ const Jobcard = () => {
       jobcardStore.resetJobCard();
       navigateToDashboard();
     } else if (result.reload) {
-      // the other changes were saved but not the new status: show what is saved
+      // the other changes were saved but not the new status: show what is saved, with the
+      // status asked for still selected (fix what is listed, then Save once more)
+      keepStatusRef.current = result.keepStatus || null;
       setReloadKey((k) => k + 1);
     } else if (result.step !== undefined) {
       setActiveStep(result.step);

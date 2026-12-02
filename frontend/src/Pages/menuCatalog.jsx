@@ -162,6 +162,14 @@ export const MENU_ITEMS = [
     group: "ts1",
     icon: <NoteAddIcon />,
   },
+  {
+    // job card checklist and other job card settings: the Lab Manager and Administration
+    key: "ts1_jc_settings",
+    label: "JC Settings",
+    path: "/jc_settings",
+    group: "ts1",
+    icon: <TuneIcon />,
+  },
 
   {
     key: "ts2_slot_booking",

@@ -289,6 +289,16 @@ async function ensureWorkflowTables() {
     "ALTER TABLE ts1_report_register ADD COLUMN kind VARCHAR(10) NOT NULL DEFAULT 'draft'",
   ).catch(ignoreDup);
   await require("./TS1ReportPhotosAPI").ensurePhotoTables();
+  // Tests done only for R&D: no test report is needed (with an optional reason). Its own table:
+  // tests_details is too wide for more columns ("Row size too large").
+  await query(`CREATE TABLE IF NOT EXISTS ts1_test_no_report (
+      test_detail_id INT NOT NULL PRIMARY KEY,
+      jc_number VARCHAR(50) NOT NULL,
+      reason TEXT NULL,
+      marked_by VARCHAR(100) NULL,
+      marked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_no_report_jc (jc_number)
+    ) COMMENT='TS1 tests done only for R&D: no test report needed'`);
   await seedChecklist();
   await query(
     "ALTER TABLE ts1_checklist_items ADD COLUMN stage VARCHAR(10) NOT NULL DEFAULT 'close'",
@@ -300,8 +310,48 @@ async function ensureWorkflowTables() {
        help = 'Done by closing the job card (status Closed and closed date)'
      WHERE item_key = 'jc_reviewed' AND label = 'Job card reviewed by the Lab Manager'`,
   );
+  // Test Completed may now be set by any test engineer (not only the job card owner)
+  await query(
+    `UPDATE ts1_checklist_items SET label = 'Tests reviewed and marked completed',
+       help = 'Done by setting the JC status to Test Completed (any test engineer, the job card owner or the Lab Manager)',
+       who = 'anyone'
+     WHERE item_key = ? AND label = 'Tests reviewed and marked completed by the job card owner'`,
+    [TESTS_REVIEW_KEY],
+  );
+  // One-time changes (Lab Manager / Admin can change them back in JC Settings afterwards)
+  await runOnce("lab_conditions_off", () =>
+    // start temperature / RH are no longer entered on the job card
+    query("UPDATE ts1_checklist_items SET is_active = 0, updated_by = 'Lab Bee' WHERE item_key = 'lab_conditions'"),
+  );
+  await runOnce("samples_returned_step1", () =>
+    query(
+      "UPDATE ts1_checklist_items SET stage = 'tests', updated_by = 'Lab Bee' WHERE scope = 'jobcard' AND item_key IS NULL AND label = 'Samples handed over / returned to the customer'",
+    ),
+  );
+  // The samples item stays a "Mark done" button but no longer blocks Test Completed or closing
+  await runOnce("samples_returned_optional", () =>
+    query(
+      "UPDATE ts1_checklist_items SET required = 0, updated_by = 'Lab Bee' WHERE scope = 'jobcard' AND item_key IS NULL AND label = 'Samples handed over / returned to the customer'",
+    ),
+  );
+  // The item received date is now needed on every job card
+  await query(
+    `UPDATE ts1_checklist_items SET help = 'SRF number, item received date, customer, EUT and test lines'
+     WHERE item_key = 'jc_basics' AND help = 'SRF number, customer, EUT and test lines'`,
+  );
   await seedSignatories();
   await seedMenu();
+}
+
+// Setup changes made once (so a later change by the Lab Manager / Admin is kept)
+async function runOnce(name, fn) {
+  await query(
+    "CREATE TABLE IF NOT EXISTS ts1_setup_steps (name VARCHAR(60) PRIMARY KEY, done_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+  );
+  const [done] = await query("SELECT name FROM ts1_setup_steps WHERE name = ?", [name]);
+  if (done) return;
+  await fn();
+  await query("INSERT IGNORE INTO ts1_setup_steps (name) VALUES (?)", [name]);
 }
 
 // Two-step closing: "tests" items are needed before the job card owner (or the Lab
@@ -343,9 +393,9 @@ async function seedTwoStepClosing() {
   await add(
     TESTS_REVIEW_KEY,
     "manual",
-    "Tests reviewed and marked completed by the job card owner",
-    "Done by setting the JC status to Test Completed (job card owner or Lab Manager)",
-    "owner",
+    "Tests reviewed and marked completed",
+    "Done by setting the JC status to Test Completed (any test engineer, the job card owner or the Lab Manager)",
+    "anyone",
     47,
   );
   await query(
@@ -363,7 +413,7 @@ async function seedChecklist() {
       "jobcard",
       "auto",
       "Job card details filled in",
-      "SRF number, customer, EUT and test lines",
+      "SRF number, item received date, customer, EUT and test lines",
       "anyone",
       1,
     ],
@@ -1701,6 +1751,7 @@ async function autoChecks(jcNumber, rows, workflows, issues) {
 
   const missing = [
     !has(jc?.srf_number) && "SRF number",
+    !jc?.item_received_date && "item received date",
     !has(jc?.company_name) && "customer",
     !euts && "EUT details",
     !lines && !rows.length && "tests",
@@ -1743,6 +1794,8 @@ async function autoChecks(jcNumber, rows, workflows, issues) {
   const master = await chamberMaster();
   const chamberIssues = [];
   rows.forEach((r, i) => {
+    // A test on a test setup (flow meters, pressure gauges...): no chamber calibration to check
+    if (isTestSetup(r.testChamber)) return;
     const found = matchChambers(r.testChamber, master);
     if (!found.length) return chamberIssues.push(`${label(r, i)}: no chamber`);
     const on = r.endDate || r.startDate;
@@ -1774,8 +1827,9 @@ async function autoChecks(jcNumber, rows, workflows, issues) {
   const nasMissing = rows
     .map((r, i) => {
       const m = [
-        r.photosOnNas !== "Yes" && "photos",
-        r.graphsOnNas !== "Yes" && "graphs",
+        // "NA" (not applicable): no upload needed for this test
+        !["Yes", "NA"].includes(r.photosOnNas) && "photos",
+        !["Yes", "NA"].includes(r.graphsOnNas) && "graphs",
       ].filter(Boolean);
       return m.length ? `${label(r, i)} (${m.join(", ")})` : null;
     })
@@ -1795,15 +1849,16 @@ async function autoChecks(jcNumber, rows, workflows, issues) {
       for (const id of testIdsOf(w)) finalFor.add(id);
     }
   }
+  // tests marked "No report (R&D)" need no final report
   const noFinal = rows
-    .filter((r) => !finalFor.has(r.id))
+    .filter((r) => !r.noReport && !finalFor.has(r.id))
     .map((r) => label(r, rows.indexOf(r)));
   out.reports_final = {
     done: !noRows && !noFinal.length,
     detail:
       noRows ||
       (noFinal.length
-        ? `${rows.length - noFinal.length} of ${rows.length} done. Still to issue: ${list(noFinal)}`
+        ? `${rows.filter((r) => !r.noReport).length - noFinal.length} of ${rows.filter((r) => !r.noReport).length} done. Still to issue: ${list(noFinal)}`
         : ""),
   };
   return out;
@@ -1823,6 +1878,12 @@ const whoText = {
   lab_manager: "Lab Manager",
   owner: "Job card owner / Lab Manager",
 };
+// Built-in job card items that stay in one step (they are done by the status change,
+// or need the reports, which come after Test Completed)
+const FIXED_STAGE = { tests_reviewed: "tests", jc_reviewed: "close", reports_final: "close" };
+// JC Settings (job card checklist): the Lab Manager and Administration
+const canManageJcSettings = (me) => !!me.isAdmin || !!me.isLabManager;
+
 // Items done by changing the job card status, not ticked by hand
 const BY_STATUS = { jc_reviewed: "Closed", tests_reviewed: "Test Completed" };
 
@@ -1930,6 +1991,12 @@ async function workflowOf(me, jcNumber) {
       jcNumber,
     ]),
   );
+  // tests marked "No report (R&D)"
+  const noReports = await query(
+    "SELECT test_detail_id, reason, marked_by, marked_at FROM ts1_test_no_report WHERE jc_number = ?",
+    [jcNumber],
+  ).catch(() => []);
+  for (const r of rows) r.noReport = noReports.some((n) => n.test_detail_id === r.id);
   const [jc] = await query(
     "SELECT id, company_name, jc_status, jc_owner FROM bea_jobcards WHERE jc_number = ?",
     [jcNumber],
@@ -2097,6 +2164,7 @@ async function workflowOf(me, jcNumber) {
     .filter(
       (r) =>
         r.endDate &&
+        !r.noReport && // R&D test: no report to prepare
         !covered.has(r.id) &&
         !/^final/i.test(r.reportStatus || "") &&
         !["Closed", "Close"].includes(jc?.jc_status),
@@ -2124,11 +2192,17 @@ async function workflowOf(me, jcNumber) {
     jcId: jc?.id || null,
     company: jc?.company_name || null,
     checklist,
-    // every active job card item must be done before the job card is closed
+    noReports: noReports.map((n) => ({
+      testDetailId: n.test_detail_id,
+      reason: n.reason || "",
+      by: n.marked_by,
+      at: n.marked_at,
+    })),
+    // every needed (not optional) active job card item must be done before closing
     progress: {
       done: checklist.filter((c) => c.done).length,
       total: checklist.length,
-      requiredOpen: checklist.filter((c) => !c.done).length,
+      requiredOpen: checklist.filter((c) => !c.done && c.required).length,
     },
     // step 1: tests completed (job card owner / Lab Manager); step 2: closed (Lab Manager)
     owner: jc?.jc_owner || "",
@@ -2216,6 +2290,56 @@ async function tick(req) {
   return { ok: true };
 }
 
+/**
+ * A test done only for R&D: no test report is needed. Anyone who can edit TS1 job cards may
+ * mark it (or take it back), with an optional reason; not once a report has been started.
+ */
+async function setNoReport(req) {
+  const { jobcardUser, checkCanEdit } = require("./jobcardRows");
+  const access = await jobcardUser(req);
+  const id = parseInt(req.params.id);
+  const on = !!req.body?.noReport;
+  const reason = String(req.body?.reason || "").trim().slice(0, 1000) || null;
+  const [test] = await query("SELECT id, jc_number, testName FROM tests_details WHERE id = ?", [id]);
+  if (!test) throw fail(404, "Test not found");
+  const [was] = await query("SELECT reason FROM ts1_test_no_report WHERE test_detail_id = ?", [id]);
+  const [jc] = await query("SELECT jc_number, jc_status FROM bea_jobcards WHERE jc_number = ?", [test.jc_number]);
+  if (!jc) throw fail(404, "Job card not found");
+  checkCanEdit(jc, access);
+  if (on) {
+    const workflows = await query(
+      "SELECT * FROM ts1_report_workflow WHERE jc_number = ? AND stage <> 'withdrawn'",
+      [test.jc_number],
+    );
+    if (workflows.some((w) => testIdsOf(w).includes(id))) {
+      throw fail(409, "A report has already been started for this test, so it can't be marked No report.");
+    }
+  }
+  if (on) {
+    await query(
+      `INSERT INTO ts1_test_no_report (test_detail_id, jc_number, reason, marked_by) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE reason = VALUES(reason), marked_by = VALUES(marked_by), marked_at = NOW()`,
+      [id, test.jc_number, reason, access.user.name],
+    );
+  } else {
+    await query("DELETE FROM ts1_test_no_report WHERE test_detail_id = ?", [id]);
+  }
+  await query(
+    `INSERT INTO ts1_job_card_audit_trail (table_name, record_id, jc_number, field_name, action_type, old_value, new_value, changed_by, user_role, user_department)
+     VALUES ('tests_details', ?, ?, 'noReport', 'UPDATE', ?, ?, ?, ?, ?)`,
+    [
+      id,
+      test.jc_number,
+      was ? `No report (R&D)${was.reason ? `: ${was.reason}` : ""}` : "Report needed",
+      on ? `No report (R&D)${reason ? `: ${reason}` : ""}` : "Report needed",
+      access.user.name,
+      access.role,
+      access.department,
+    ],
+  );
+  return { ok: true };
+}
+
 // ---- Closing a TS1 job card ----------------------------------------------------------------------
 //
 // Every active job card item must be done, and the closed date given. The Lab Manager's review
@@ -2223,6 +2347,9 @@ async function tick(req) {
 // written when the close is saved. Reopening the job card takes the tick away again.
 
 const REVIEW_KEY = "jc_reviewed";
+
+// "TEST SETUP" (or "TEST SETUP - flow test rig"...) typed or picked as the chamber of a test
+const isTestSetup = (chamber) => /^\s*test[\s_-]*setup\b/i.test(String(chamber || ""));
 
 /** What stops closing: [] when the job card can be closed by this user */
 async function closeProblems(req, jcNumber, closedDate) {
@@ -2239,34 +2366,30 @@ async function closeProblems(req, jcNumber, closedDate) {
       `Only ${whoText[review.who]} can close the job card (${review.label})`,
     );
   for (const c of data.checklist) {
-    if (c.done || c.key === REVIEW_KEY) continue;
+    // optional items (turned on but not needed) don't stop closing
+    if (c.done || !c.required || c.key === REVIEW_KEY) continue;
     problems.push(c.detail ? `${c.label}: ${c.detail}` : c.label);
   }
   return problems;
 }
 
 /**
- * Step 1: what is missing before the job card can be marked Test Completed, and
- * whether this user may do it (the job card owner, the Lab Manager or Administration).
- * Also used for moving it back from Test Completed.
+ * Step 1: what is missing before the job card can be marked Test Completed (any user who
+ * can edit TS1 job cards may do it). Also used for moving it back from Test Completed.
  */
 async function testsCompleteProblems(req, jcNumber, { back = false } = {}) {
   const me = await whoIs(req);
   const data = await workflowOf(me, jcNumber);
-  const owner = data.owner;
-  if (!canTick({ who: "owner" }, me, owner)) {
-    const who = owner ? `the job card owner (${owner})` : "the job card owner";
-    return [
-      `Only ${who}, the Lab Manager or Administration can ${back ? "change the status from" : "mark the job card"} Test Completed${owner ? "" : " (assign an owner first)"}`,
-    ];
-  }
+  // Anyone who can edit TS1 job cards (test engineers too) may mark it Test Completed
+  // or take it back; the test checklist must still be done.
   if (back || me.isAdmin) return []; // Administration: no open checks block it
   return data.checklist
     .filter(
       (c) =>
+        // every needed item turned on in step 1 (optional ones don't stop it)
         c.stage === "tests" &&
-        c.key !== TESTS_REVIEW_KEY &&
         c.required &&
+        c.key !== TESTS_REVIEW_KEY &&
         !c.done,
     )
     .map((c) => (c.detail ? `${c.label}: ${c.detail}` : c.label));
@@ -2363,7 +2486,8 @@ async function collect(me, { jcNumbers = null, days = 90 } = {}) {
   const ended = await query(
     `SELECT t.id, t.jc_number, t.testName, t.endDate, t.testReportInstructions, j.company_name, j.id AS jc_id
      FROM tests_details t JOIN bea_jobcards j ON j.jc_number = t.jc_number
-     WHERE t.endDate IS NOT NULL AND (j.jc_status IS NULL OR j.jc_status NOT IN ('Closed', 'Close'))
+     WHERE t.endDate IS NOT NULL AND t.id NOT IN (SELECT test_detail_id FROM ts1_test_no_report)
+       AND (j.jc_status IS NULL OR j.jc_status NOT IN ('Closed', 'Close'))
        AND (t.reportStatus IS NULL OR t.reportStatus NOT LIKE 'Final%')
        AND ${jcNumbers ? "t.jc_number IN (?)" : "t.endDate >= ?"}
      ORDER BY t.endDate`,
@@ -2572,6 +2696,8 @@ async function listItems(req) {
   );
   return {
     canManage: me.canManage,
+    // the job card checklist (JC Settings): the Lab Manager and Administration only
+    canManageJobcard: canManageJcSettings(me),
     items: items.map((it) => ({
       id: it.id,
       key: it.item_key,
@@ -2584,23 +2710,32 @@ async function listItems(req) {
       isActive: !!it.is_active,
       sortOrder: it.sort_order,
       builtIn: !!it.item_key,
+      stage: it.stage === "tests" ? "tests" : "close",
+      stageLocked: FIXED_STAGE[it.item_key] || null,
     })),
   };
 }
 
+// May this user change this checklist item (scope "jobcard": JC Settings, the Lab Manager
+// and Administration; scope "report": Reports settings, Admin / Quality / Lab Manager)
+function checkCanChangeItem(me, scope) {
+  if (scope === "jobcard") {
+    if (!canManageJcSettings(me))
+      throw fail(403, "Only the Lab Manager or Administration can change the job card checklist");
+  } else if (!me.canManage) {
+    throw fail(403, "Only Admin, the Quality team and the Lab Manager can change the report checks");
+  }
+}
+
 async function saveItem(req) {
   const me = await whoIs(req);
-  if (!me.canManage)
-    throw fail(
-      403,
-      "Only Admin, the Quality team and the Lab Manager can change the checklist",
-    );
   const b = req.body || {};
   const id = parseInt(req.params.id);
   const [old] = id
     ? await query("SELECT * FROM ts1_checklist_items WHERE id = ?", [id])
     : [];
   if (id && !old) throw fail(404, "Item not found");
+  checkCanChangeItem(me, old ? old.scope : b.scope === "report" ? "report" : "jobcard");
   const text = String(b.label || "")
     .trim()
     .slice(0, 255);
@@ -2619,6 +2754,14 @@ async function saveItem(req) {
     sort_order: parseInt(b.sortOrder) || 0,
     updated_by: me.name,
   };
+  // Job card items: step 1 (before Test Completed) or step 2 (before closing); some
+  // built-in items belong to one step
+  const scope = old ? old.scope : b.scope === "report" ? "report" : "jobcard";
+  if (scope === "jobcard") {
+    row.stage = FIXED_STAGE[old?.item_key] || (b.stage === "tests" ? "tests" : "close");
+    // built-in items are always needed; added ones can be optional (shown, but not blocking)
+    row.required = old?.item_key || b.required !== false ? 1 : 0;
+  }
   if (old) {
     await query("UPDATE ts1_checklist_items SET ? WHERE id = ?", [row, id]);
   } else {
@@ -2638,15 +2781,11 @@ async function saveItem(req) {
 
 async function deleteItem(req) {
   const me = await whoIs(req);
-  if (!me.canManage)
-    throw fail(
-      403,
-      "Only Admin, the Quality team and the Lab Manager can change the checklist",
-    );
   const [it] = await query("SELECT * FROM ts1_checklist_items WHERE id = ?", [
     parseInt(req.params.id),
   ]);
   if (!it) throw fail(404, "Item not found");
+  checkCanChangeItem(me, it.scope);
   if (it.item_key)
     throw fail(400, "Built-in items can't be deleted. Turn them off instead.");
   const [{ n }] = await query(
@@ -2982,6 +3121,7 @@ function ts1ReportWorkflowAPIs(app, { tablesReady = false } = {}) {
   app.get("/api/ts1/reports/my-count", handle(myCount));
   app.post("/api/ts1/reports/jc-summary", handle(jcSummary));
   app.post("/api/ts1/checklist/tick", handle(tick));
+  app.put("/api/ts1/tests/:id/no-report", handle(setNoReport));
 
   app.get("/api/ts1/report-signatories", handle(listSignatories));
   app.post("/api/ts1/report-signatories", handle(saveSignatory));

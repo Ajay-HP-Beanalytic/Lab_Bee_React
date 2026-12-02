@@ -12,7 +12,7 @@ import {
   Typography,
   IconButton,
 } from "@mui/material";
-import SearchBar from "../common/SearchBar";
+import JobcardSearch from "../components/JobcardSearch";
 import DateRangeFilter from "../common/DateRangeFilter";
 import { getCurrentMonthYear } from "../functions/UtilityFunctions";
 import { UserContext } from "../Pages/UserContext";
@@ -79,7 +79,6 @@ export default function EMIJCDashboard() {
   // eslint-disable-next-line no-unused-vars
   const [selectedJCDateRange, setSelectedJCDateRange] = useState(null);
 
-  const [searchInputTextOfJC, setSearchInputTextOfJC] = useState("");
 
   const [fetchedEMIJCNumber, setFetchedEMIJCNumber] = useState("");
   const [fetchedEMIJCPrimaryData, setFetchedEMIJCPrimaryData] = useState([]);
@@ -126,29 +125,13 @@ export default function EMIJCDashboard() {
     navigate(`/emi_jobcard`);
   };
 
-  //Start the search filter using the searchbar
-  const onChangeOfSearchInputOfJC = (e) => {
-    const searchText = e.target.value;
-    setSearchInputTextOfJC(searchText);
-    filterDataGridTable(searchText);
-  };
-
-  //Function to filter the table
-  const filterDataGridTable = (searchValue) => {
-    const filtered = emiJCTableData.filter((row) => {
-      return Object.values(row).some(
-        (value) =>
-          value != null &&
-          value.toString().toLowerCase().includes(searchValue.toLowerCase()),
-      );
-    });
-    setFilteredJcData(filtered);
-  };
-
-  //Clear the search filter
-  const onClearSearchInputOfJC = () => {
-    setSearchInputTextOfJC("");
-    setFilteredJcData(emiJCTableData);
+  // Search of all job cards (any month): null = not searching, the month view is shown
+  const [searchResults, setSearchResults] = useState(null);
+  const [searchInfo, setSearchInfo] = useState(null);
+  const [searching, setSearching] = useState(false);
+  const onSearchResults = (rows, info = null) => {
+    setSearchResults(rows);
+    setSearchInfo(rows ? info : null);
   };
 
   //Function to delete the selected JC across database table by admin:
@@ -395,8 +378,8 @@ export default function EMIJCDashboard() {
 
   //useEffect to filter the table based on the search input
   useEffect(() => {
-    setFilteredJcData(emiJCTableData);
-  }, [emiJCTableData, refresh, location.state]);
+    setFilteredJcData(searchResults ?? emiJCTableData);
+  }, [emiJCTableData, searchResults, refresh, location.state]);
 
   // on changing the month-year selection:
   const handleYearOfJC = (event) => {
@@ -607,14 +590,18 @@ export default function EMIJCDashboard() {
           </Grid>
 
           <Grid item xs={12} md={4} container justifyContent="flex-end">
-            <SearchBar
-              placeholder="Search JC"
-              searchInputText={searchInputTextOfJC}
-              onChangeOfSearchInput={onChangeOfSearchInputOfJC}
-              onClearSearchInput={onClearSearchInputOfJC}
-            />
+            <JobcardSearch lab="ts2" onResults={onSearchResults} onSearching={setSearching} />
           </Grid>
         </Grid>
+        {(searching || searchInfo) && (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+            {searching
+              ? "Searching all job cards..."
+              : searchInfo.error
+                ? "The search failed. Try again."
+                : `Search results from all months: ${searchResults.length}${searchInfo.more ? "+ (showing the latest 300)" : ""} job card(s) for "${searchInfo.query}". Clear the search to go back to the month view.`}
+          </Typography>
+        )}
 
         {(loggedInUserDepartment === "TS2 Testing" ||
           loggedInUserDepartment === "Administration" ||

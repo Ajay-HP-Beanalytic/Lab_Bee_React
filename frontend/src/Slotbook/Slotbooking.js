@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import {
   Box,
@@ -22,6 +22,7 @@ import {
 import CalendarMonthIcon from "@mui/icons-material/CalendarMonth";
 import GridOnIcon from "@mui/icons-material/GridOn";
 import ChamberGridView from "./ChamberGridView";
+import ChamberDisplayFilter, { useHiddenChambers } from "./ChamberDisplayFilter";
 import { momentLocalizer } from "react-big-calendar";
 import moment from "moment";
 // import moment from "moment-timezone";
@@ -77,7 +78,8 @@ export default function Slotbooking() {
   // const { id } = useParams("id");
 
   const [searchInputTextOfSlot, setSearchInputTextOfSlot] = useState("");
-  const [filteredSlots, setFilteredSlots] = useState(myEventsList);
+  // Chambers / equipment not shown (one shared list, see ChamberDisplayFilter)
+  const [hiddenChambers, setHiddenChambers] = useHiddenChambers("ts1");
   const [viewMode, setViewMode] = useState("grid");
 
   // Initialize useRef hook
@@ -366,6 +368,7 @@ export default function Slotbooking() {
           const resourceData = response.data.map((chamber) => ({
             id: chamber.chamber_id, // Ensure id is a string
             title: chamber.chamber_id,
+            name: chamber.chamber_name || "",
           }));
           setMyResourceList(resourceData);
         } else {
@@ -424,10 +427,13 @@ export default function Slotbooking() {
             resourceId: booking.chamber_allotted,
             remarks: booking.remarks,
             slotBookedBy: booking.slot_booked_by,
+            // for the search
+            company: booking.company_name,
+            testName: booking.test_name,
+            customerName: booking.customer_name,
           };
         });
         setMyEventsList(events);
-        setFilteredSlots(events);
       } catch (error) {
         console.error("Failed to fetch the bookings", error);
         return null;
@@ -508,20 +514,29 @@ export default function Slotbooking() {
   };
 
   const onChangeOfSearchInputOfSlot = (e) => {
-    const query = e.target.value.toLowerCase();
-    setSearchInputTextOfSlot(query);
-
-    const filtered = myEventsList.filter((event) =>
-      event.title.toLowerCase().includes(query)
-    );
-
-    setFilteredSlots(filtered);
+    setSearchInputTextOfSlot(e.target.value);
   };
 
   const onClearSearchInputOfSlot = () => {
     setSearchInputTextOfSlot("");
-    setFilteredSlots(myEventsList);
   };
+
+  // What the views show: the chambers ticked in "Chambers shown"; a search finds chambers (by id or
+  // name, with all their bookings) and bookings (company, test, customer, booked by, remarks, id)
+  const { visibleChambers, visibleSlots } = useMemo(() => {
+    const shown = myResourcesList.filter((c) => !hiddenChambers.includes(c.id));
+    const q = searchInputTextOfSlot.trim().toLowerCase();
+    const has = (...v) => v.some((x) => String(x ?? "").toLowerCase().includes(q));
+    const shownIds = new Set(shown.map((c) => c.id));
+    const onShown = myEventsList.filter((e) => shownIds.has(e.resourceId));
+    if (!q) return { visibleChambers: shown, visibleSlots: onShown };
+    const chamberHits = new Set(shown.filter((c) => has(c.id, c.name)).map((c) => c.id));
+    const slots = onShown.filter(
+      (e) => chamberHits.has(e.resourceId) || has(e.fullTitle, e.company, e.testName, e.customerName, e.slotBookedBy, e.remarks, e.id),
+    );
+    const withSlots = new Set(slots.map((e) => e.resourceId));
+    return { visibleChambers: shown.filter((c) => chamberHits.has(c.id) || withSlots.has(c.id)), visibleSlots: slots };
+  }, [myResourcesList, myEventsList, hiddenChambers, searchInputTextOfSlot]);
 
   return (
     <>
@@ -558,12 +573,18 @@ export default function Slotbooking() {
         <Box sx={{ display: "flex", alignItems: "center", gap: 2, mt: 1.5, mb: 2, flexWrap: "wrap" }}>
           <Box sx={{ flex: 1, minWidth: 200 }}>
             <SearchBar
-              placeholder="Search Slot"
+              placeholder="Search chamber, company, test, booked by..."
               searchInputText={searchInputTextOfSlot}
               onChangeOfSearchInput={onChangeOfSearchInputOfSlot}
               onClearSearchInput={onClearSearchInputOfSlot}
             />
           </Box>
+          <ChamberDisplayFilter
+            lab="ts1"
+            chambers={myResourcesList.map((c) => ({ key: c.id, label: c.id, detail: c.name }))}
+            hidden={hiddenChambers}
+            onSaved={setHiddenChambers}
+          />
           <ToggleButtonGroup
             value={viewMode}
             exclusive
@@ -584,8 +605,8 @@ export default function Slotbooking() {
         {/* ── Views ───────────────────────────────────────────────────── */}
         {viewMode === "grid" ? (
           <ChamberGridView
-            resources={myResourcesList}
-            events={filteredSlots}
+            resources={visibleChambers}
+            events={visibleSlots}
             onEventClick={handleEventClick}
             onSlotClick={({ chamberId, date, endDate }) => {
               const dStart = dayjs(date);
@@ -607,8 +628,8 @@ export default function Slotbooking() {
           <div ref={calendarRef}>
             <Calendar
               localizer={localizer}
-              events={filteredSlots}
-              resources={myResourcesList}
+              events={visibleSlots}
+              resources={visibleChambers}
               toolbar={true}
               defaultView="month"
               views={["month", "week", "day"]}
