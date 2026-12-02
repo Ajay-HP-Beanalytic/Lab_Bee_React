@@ -37,6 +37,9 @@ const CLOSED_STAGES = Object.keys(STAGES).filter((s) => STAGES[s].closed);
 const SALES = ["Accounts", "Marketing"];
 const ADMIN = "Administration";
 const TESTING = { TS1: "TS1 Testing", TS2: "TS2 Testing" };
+// Enquiry only for reliability engineering, software or training (no tests): no
+// testing team; Admin and sales handle every stage.
+const SERVICES_TEAM = "SERVICES";
 
 const FEASIBILITY_RESULTS = { feasible: "Feasible", partly_feasible: "Partly feasible", not_feasible: "Not feasible" };
 const LOST_REASONS = ["Price", "Timeline", "Capability", "No response", "Went to another lab", "Other"];
@@ -77,6 +80,7 @@ const departmentsFor = (tests) => departmentsCheck(tests).departments;
 
 const teamDepartments = (request, team) => {
   if (team === "sales") return SALES;
+  if (team === "testing" && request.departments === SERVICES_TEAM) return SALES;
   if (team === "testing") return (request.departments || "TS1,TS2").split(",").map((d) => TESTING[d]).filter(Boolean);
   return [];
 };
@@ -589,9 +593,11 @@ const onCreated = async (requestId, { by = "system" } = {}) => {
 // Recompute which testing teams an enquiry needs (tests added, read or changed).
 // Not when a person chose the team. Returns {departments, unsure, unclear} or null.
 const refreshDepartments = async (requestId) => {
-  const [request] = await query("SELECT departments_by FROM feasibility_requests WHERE id = ?", [requestId]);
+  const [request] = await query("SELECT departments, departments_by FROM feasibility_requests WHERE id = ?", [requestId]);
   if (!request || request.departments_by) return null;
   const tests = await query("SELECT test_name, test_category, test_type_id FROM feasibility_request_tests WHERE request_id = ?", [requestId]);
+  // Services only (no tests): stays with Admin and sales until tests are added
+  if (request.departments === SERVICES_TEAM && !tests.length) return { departments: SERVICES_TEAM, unsure: false, unclear: [] };
   const types = await query("SELECT id, code, name, department, aliases FROM test_types WHERE is_active = 1");
   const { createMatcher } = require("../masterData/testNameMatcher");
   const check = departmentsCheck(tests, { typeById: new Map(types.map((t) => [t.id, t])), match: createMatcher(types) });
@@ -618,6 +624,7 @@ module.exports = {
   stageTeam,
   onCreated,
   refreshDepartments,
+  SERVICES_TEAM,
   logEvent,
   departmentsFor,
   addWorkingDays,

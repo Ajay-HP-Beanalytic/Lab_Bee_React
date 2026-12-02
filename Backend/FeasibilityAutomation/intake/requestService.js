@@ -133,6 +133,7 @@ const planFor = (row, existing) => {
   }
   switch (row.classification) {
     case "new_enquiry":
+    case "service_enquiry":
     case "tender_notice":
       if (!existing) return { action: "create" };
       // A customer writing again on the same enquiry may add details: merge them.
@@ -141,6 +142,10 @@ const planFor = (row, existing) => {
         ? { action: "duplicate", requestId: id }
         : { action: "followup", requestId: id };
     case "enquiry_followup":
+      return existing ? { action: "followup", requestId: id } : { action: "create" };
+    // A slot request goes on its enquiry (the dates asked for are added); without
+    // one it becomes a new enquiry marked "Slot request" for the testing team.
+    case "slot_request":
       return existing ? { action: "followup", requestId: id } : { action: "create" };
     case "po_or_approval":
       return existing
@@ -238,6 +243,14 @@ const createRequest = async (q, row, { confidential = false } = {}) => {
   const external = row.from_address && !isInternal(row.from_address);
   const contactEmail = x?.customer?.contact_email || (external ? row.from_address : null);
   const reasons = (row.decision_reasons || []).join("; ");
+  // Reliability / software / training items, and whether the enquiry is only for them
+  // (then it has no test lines and goes to Admin and sales: departments 'SERVICES')
+  const services = (x?.services || []).filter((v) => v?.service_type).map((v) => ({
+    service_type: v.service_type,
+    request: trunc(v.request, 500),
+    source: trunc(v.source, 255),
+  }));
+  const serviceOnly = row.classification === "service_enquiry" && !(x?.tests || []).length;
 
   const request = {
     request_token: crypto.randomBytes(32).toString("hex"),
@@ -267,10 +280,14 @@ const createRequest = async (q, row, { confidential = false } = {}) => {
             free_mail_sender: !!x?.free_mail_sender,
             non_testing_service: !!x?.non_testing_service,
             urgent: !!x?.urgent,
+            ...(row.classification === "slot_request" && { slot_request: true }),
+            ...(serviceOnly && { service_enquiry: true }),
+            ...(services.length && { services }),
           },
     ),
     is_confidential: confidential ? 1 : 0,
     confidential_handling: confidential ? "pending" : null,
+    ...(serviceOnly && { departments: workflow.SERVICES_TEAM }),
   };
 
   const res = await q("INSERT INTO feasibility_requests SET ?", [request]);
@@ -309,10 +326,27 @@ const mergeIntoRequest = async (q, requestId, row, { followup, noteLabel = "Foll
     }
   }
 
+  // A slot request on an existing enquiry: mark it, so the team sees it
+  if (row.classification === "slot_request") {
+    let flags = {};
+    try {
+      flags = (typeof req.request_flags === "string" ? JSON.parse(req.request_flags || "{}") : req.request_flags) || {};
+    } catch {
+      flags = {}; // unreadable old flags: start again rather than fail the whole email
+    }
+    if (!flags.slot_request) {
+      updates.request_flags = JSON.stringify({ ...flags, slot_request: true });
+      changes.push("slot request");
+    }
+  }
+
   if (followup) {
-    updates.missing_fields = JSON.stringify(x.missing_fields || []);
+    // A slot request says nothing about the test details: keep the missing list
+    if (row.classification !== "slot_request") updates.missing_fields = JSON.stringify(x.missing_fields || []);
     const date = (row.received_at ? new Date(row.received_at) : new Date()).toISOString().slice(0, 10);
-    updates.technical_notes = `${req.technical_notes ? `${req.technical_notes}\n` : ""}[${noteLabel} ${date}] ${x.summary || ""}`;
+    const label = row.classification === "slot_request" ? "Slot request" : noteLabel;
+    const asked = row.classification === "slot_request" && x.requested_test_window ? ` (dates asked: ${x.requested_test_window})` : "";
+    updates.technical_notes = `${req.technical_notes ? `${req.technical_notes}\n` : ""}[${label} ${date}] ${x.summary || ""}${asked}`;
     changes.push("missing_fields", "notes");
 
     // EUTs: fill empty sizes of a matching EUT, or add new ones

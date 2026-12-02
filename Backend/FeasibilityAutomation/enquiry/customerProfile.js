@@ -7,7 +7,7 @@
 // customer list until a person checks the details and saves them.
 
 const { db } = require("../../db");
-const { getClient } = require("../intake/claudeClient");
+const { forFeature } = require("../intake/claudeClient");
 const { fetchBundle } = require("../intake/intakeService");
 const { isInternal, FREE_MAIL_DOMAINS } = require("../intake/emailIntakeAgent");
 const workflow = require("./workflow");
@@ -145,7 +145,7 @@ async function readCompany(requestId, { by = null } = {}) {
   if (!mails.length && !known.length) throw fail(409, "No emails on this enquiry to read the company details from");
 
   const model = process.env.CLAUDE_QUOTE_MODEL || process.env.CLAUDE_INTAKE_MODEL || "claude-sonnet-5-5";
-  const response = await getClient().messages.create({
+  const response = await forFeature("customer_profile").messages.create({
     model,
     max_tokens: 2000,
     system: SYSTEM_PROMPT,

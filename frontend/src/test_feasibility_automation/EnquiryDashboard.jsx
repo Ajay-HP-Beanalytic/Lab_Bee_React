@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import moment from "moment";
 import { useNavigate } from "react-router-dom";
@@ -44,6 +44,8 @@ import { serverBaseAddress } from "../Pages/APIPage";
 import DateRangeFilter from "../common/DateRangeFilter";
 import { MONTHS, QUOTE_STEPS, STAGES, lateness, periodDates, rupees } from "./rfqInboxHelpers";
 import { downloadEnquiriesExcel } from "./enquiryExport";
+import { UserContext } from "../Pages/UserContext";
+import AiUsageCard from "../Assistant/AiUsageCard";
 
 // Categorical slots in fixed order (validated palette): received, quoted, won
 const C = { received: "#2a78d6", quoted: "#eb6834", won: "#1baf7a", value: "#2a78d6" };
@@ -186,6 +188,7 @@ export default function EnquiryDashboard() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const { access } = useContext(UserContext);
 
   // The period as from / to dates (on the date received)
   const period = useMemo(() => periodDates({ year, month, range }), [year, month, range]);
@@ -294,6 +297,9 @@ export default function EnquiryDashboard() {
           </MuiTooltip>
         </Box>
       </Box>
+
+      {/* Claude credits and cost: Administration only */}
+      {access?.isAdmin && <AiUsageCard />}
 
       {/* Filters: two per row on a phone, one row on a wide screen */}
       <Grid container spacing={1.5} alignItems="center" mb={2}>

@@ -56,7 +56,7 @@ import EnquiryCustomer from "./EnquiryCustomer";
 import TestLinesEditor from "./TestLinesEditor";
 import StandardRefButton from "../FilesStorage/StandardRefButton";
 import StageTrack from "./StageTrack";
-import { STAGES, lateness, rupees, rfqReference, formatDateTime } from "./rfqInboxHelpers";
+import { STAGES, SERVICE_LABELS, lateness, rupees, rfqReference, formatDateTime } from "./rfqInboxHelpers";
 
 const EMAIL_ACTION_LABELS = {
   create: "Created the enquiry",
@@ -687,7 +687,9 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
                   <Chip size="small" color="warning" label="Team? TS1 / TS2" />
                 </Tooltip>
               ) : (
-                (r.departments || "").split(",").filter(Boolean).map((d) => <Chip key={d} size="small" variant="outlined" label={d} />)
+                (r.departments || "").split(",").filter(Boolean).map((d) => (
+                  <Chip key={d} size="small" variant="outlined" label={d === "SERVICES" ? "Services (reliability / software / training)" : d} />
+                ))
               )}
               {r.is_confidential === 1 && <Chip size="small" icon={<LockIcon />} label="Confidential" color="error" variant="outlined" />}
               {r.quote_requested === 1 && <Chip size="small" variant="outlined" color="secondary" label="Quote asked for" />}
@@ -825,9 +827,23 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
               </Grid>
               <Box display="flex" gap={1} mt={1.5} flexWrap="wrap">
                 {flags.free_mail_sender && <Chip size="small" color="warning" variant="outlined" label="Free-mail sender (verify customer)" />}
-                {flags.non_testing_service && <Chip size="small" color="info" variant="outlined" label="Non-testing service (design / consultancy)" />}
+                {flags.slot_request && <Chip size="small" color="success" variant="outlined" label="Slot request" />}
+                {flags.non_testing_service && <Chip size="small" color="info" variant="outlined" label="Non-testing service" />}
                 {flags.urgent && <Chip size="small" color="error" variant="outlined" label="Urgent" />}
               </Box>
+              {(flags.services || []).length > 0 && (
+                <Box mt={1.5}>
+                  <Typography variant="subtitle2" gutterBottom>
+                    Services asked for
+                  </Typography>
+                  {flags.services.map((v, i) => (
+                    <Typography key={i} variant="body2">
+                      • <b>{SERVICE_LABELS[v.service_type] || v.service_type}:</b> {v.request || "–"}
+                      {v.source ? <Typography component="span" variant="caption" color="text.secondary">{` (from ${v.source})`}</Typography> : null}
+                    </Typography>
+                  ))}
+                </Box>
+              )}
             </Section>
 
             {missing.length > 0 && (

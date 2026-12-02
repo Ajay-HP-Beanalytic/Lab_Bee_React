@@ -156,4 +156,34 @@ const prepareAttachments = async (attachments, options = {}) => {
   return { texts, blocks, notes };
 };
 
-module.exports = { prepareAttachments };
+// Readable text of the attachments, for a model that takes text only (the local
+// model): PDFs with a text layer, Excel, Word, txt/csv. Scanned PDFs and images
+// are listed in notes as not read.
+const attachmentTexts = async (attachments) => {
+  const out = [];
+  const notes = [];
+  for (const a of attachments) {
+    const name = a.name || "attachment";
+    const ext = path.extname(name).toLowerCase();
+    try {
+      let text = null;
+      if (ext === ".pdf" && a.content.length <= MAX_PDF_BYTES) text = await pdfText(a.content);
+      else if (ext === ".xlsx" || ext === ".xlsm") text = await excelText(a.content);
+      else if (ext === ".docx") text = (await mammoth.extractRawText({ buffer: a.content })).value;
+      else if ([".txt", ".csv"].includes(ext)) text = a.content.toString("utf8");
+      if (text && text.trim().length >= MIN_PDF_TEXT_CHARS) {
+        out.push({ name, text: text.slice(0, MAX_TEXT_CHARS) });
+        notes.push(`${name}: read as text`);
+      } else if (IMAGE_TYPES[ext] && a.content.length < MIN_IMAGE_BYTES) {
+        notes.push(`${name}: skipped (logo/signature)`);
+      } else {
+        notes.push(`${name}: NOT READ (${IMAGE_TYPES[ext] ? "image" : ext === ".pdf" ? "scanned PDF" : `type ${ext || "unknown"}`}; text-only model)`);
+      }
+    } catch (err) {
+      notes.push(`${name}: NOT READ (${err.message})`);
+    }
+  }
+  return { texts: out, notes };
+};
+
+module.exports = { prepareAttachments, attachmentTexts };

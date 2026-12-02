@@ -13,6 +13,13 @@ export const STATUS_LABELS = {
   closed: { label: "Closed", color: "default" },
 };
 
+// Non-testing services an email can ask for (email AI: services[].service_type)
+export const SERVICE_LABELS = {
+  reliability: "Reliability engineering",
+  software: "Software",
+  training: "Training / consultancy",
+};
+
 // Enquiry workflow stages (Backend/FeasibilityAutomation/enquiry/workflow.js).
 // warnDays: how long an enquiry may sit in the stage before it shows as late.
 export const STAGES = {

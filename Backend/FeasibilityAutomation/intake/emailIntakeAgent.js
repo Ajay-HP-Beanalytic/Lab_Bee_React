@@ -12,7 +12,7 @@
 //   CLAUDE_INTAKE_MODEL  - model ID or Foundry deployment name (default claude-opus-5-5)
 //   INTERNAL_DOMAINS     - staff email domains (default beanalytic.com)
 
-const { getClient } = require("./claudeClient");
+const { forFeature } = require("./claudeClient");
 const { checkConfidential } = require("./confidentialityPolicy");
 const { prepareAttachments } = require("./attachmentContent");
 const { normalizeEut } = require("./normalize");
@@ -36,20 +36,25 @@ const isInternal = (address) => {
 const isForward = (subject) => /^\s*(fw|fwd)\s*:/i.test(subject || "");
 
 const SYSTEM_PROMPT = `You read emails received by the sales mailbox of BE Analytic Solutions, an NABL-accredited testing laboratory in Bangalore, India.
-The lab's main test disciplines are:
-- Environmental & mechanical testing (TS1): high/low temperature, thermal shock, humidity, temperature cycling, altitude/low pressure, salt fog, vibration, mechanical shock, bump, burn-in, ESS, etc.
+What the company offers:
+- Environmental & mechanical testing (TS1): high/low temperature, thermal shock, humidity, temperature cycling, altitude/low pressure, salt fog, vibration, mechanical shock, bump, drop, ingress protection (IP), burn-in, ESS, etc.
 - EMI/EMC testing (TS2): conducted/radiated emission and susceptibility (e.g. MIL-STD-461, DO-160 EMI sections), ESD, surge, EFT, lightning induced transients, etc.
-Customers send requests for quotation (RFQ), clarifications, purchase orders and other mail. Staff reply and forward mails internally.
+- Reliability engineering services: MTBF / reliability prediction, FMEA, FMECA, FTA, derating analysis, RAMS, reliability calculation and analysis, etc.
+- Software: ItemSoft Toolkit (reliability software), FRACAS software, AI-powered software solutions.
+- Training and consultancy: reliability and safety training and consultancy.
+Customers send requests for quotation (RFQ), slot requests, clarifications, purchase orders and other mail. Staff reply and forward mails internally.
 
 Your job: classify the email and extract the details needed to check feasibility and prepare a quotation. Answer only with the JSON object described by the output schema.
 
-Classification:
-- new_enquiry: a customer asks for a quotation, budgetary quote, feasibility or availability of a test/service for the first time.
-- enquiry_followup: a customer adds information to, or chases, an earlier enquiry (e.g. replies with dimensions we asked for, "did you get my email?").
-- po_or_approval: a purchase order, work order, quotation acceptance or request to book a slot against a quotation.
+Classification (choose the first that fits):
 - tender_notice: a tender/bid/RFx notice from a procurement portal (e.g. SRM), usually with a bid number and closing date.
+- po_or_approval: a purchase order, work order or quotation acceptance (also when it asks for a slot at the same time).
+- slot_request: a customer asks to book, reserve, confirm or check the availability of a testing slot or dates, without a PO (with or without a quotation).
+- new_enquiry: a customer asks for a quotation, budgetary quote, feasibility or availability of TESTING (TS1 or TS2) for the first time. Use this also when testing is asked together with reliability, software or training services.
+- service_enquiry: a customer asks for a quotation, proposal, demo or details of reliability engineering, software or training/consultancy only, with no testing.
+- enquiry_followup: a customer adds information to, or chases, an earlier enquiry (e.g. replies with dimensions we asked for, "did you get my email?").
 - internal_discussion: lab staff discussing a request among themselves (forwarding for feasibility, sharing prices, etc.).
-- not_rfq: anything else (facility visit requests, support requests, reminders, newsletters, spam).
+- not_rfq: anything else (facility visit requests, invoices and payments, vendor offers, support requests, reminders, newsletters, spam).
 
 Extraction rules:
 - Copy values exactly as written. Never guess, estimate or convert units. If a text value is not stated, use an empty string ""; if a number is not stated, use null.
@@ -60,9 +65,11 @@ Extraction rules:
 - Read the email body, forwarded mails and all attachments. Say where each test came from in source.
 - missing_fields: list what the lab still needs to quote (for example: EUT dimensions, EUT weight, quantity, test standard, test severity/profile, test duration, operating condition during test). Only list fields that are really missing.
 - requested_info: list what the customer wants in the reply besides the price (e.g. NABL certificate, lead time, earliest start date, payment terms, validity).
-- non_testing_service: true when they ask for design, consultancy, analysis, calibration or other non-testing work.
-- asks_for_quote: true when they ask for a price, quotation, budgetary quote or offer (not only feasibility or availability).
-- For not_rfq and internal_discussion, leave eut_items, tests and missing_fields empty.`;
+- tests[] holds TS1/TS2 testing only. Put each requested reliability, software or training/consultancy item in services[] instead, with what was asked as written.
+- non_testing_service: true when they ask for reliability engineering, software, training, consultancy, design, calibration or other non-testing work.
+- asks_for_quote: true when they ask for a price, quotation, budgetary quote, proposal or offer (not only feasibility or availability).
+- For a slot_request, put the dates or period asked for in requested_test_window.
+- For not_rfq and internal_discussion, leave eut_items, tests, services and missing_fields empty.`;
 
 // Structured-output schema. Rules of the API: every object lists all its fields
 // as required and sets additionalProperties:false, and at most 16 nullable
@@ -83,6 +90,8 @@ const ANALYSIS_SCHEMA = obj({
     type: "string",
     enum: [
       "new_enquiry",
+      "service_enquiry",
+      "slot_request",
       "enquiry_followup",
       "po_or_approval",
       "tender_notice",
@@ -131,6 +140,14 @@ const ANALYSIS_SCHEMA = obj({
       procedure_or_category: str(),
       conditions: str("Severity, temperatures, levels, durations, cycles, operating state, as written."),
       applies_to: str("Which EUT item(s) / version(s) this test is for."),
+      source: str("'body', 'forwarded mail' or the attachment file name."),
+    }),
+  },
+  services: {
+    type: "array",
+    items: obj({
+      service_type: { type: "string", enum: ["reliability", "software", "training"] },
+      request: str("What they ask for, as written (e.g. 'MTBF prediction as per MIL-HDBK-217F', 'ItemSoft Toolkit licence')."),
       source: str("'body', 'forwarded mail' or the attachment file name."),
     }),
   },
@@ -233,7 +250,7 @@ const analyzeEmail = async (bundle, { useAi = true, staffApproved = false } = {}
   const model = process.env.CLAUDE_INTAKE_MODEL || "claude-opus-5-5";
   // Large RFQ sheets (dozens of tests) need a big output budget; the SDK requires
   // streaming for requests that may run long, so stream and wait for the result.
-  const stream = getClient().messages.stream({
+  const stream = forFeature("email_intake").messages.stream({
     model,
     max_tokens: 32000,
     system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
@@ -273,4 +290,15 @@ const analyzeEmail = async (bundle, { useAi = true, staffApproved = false } = {}
   };
 };
 
-module.exports = { analyzeEmail, isInternal, isForward, FREE_MAIL_DOMAINS };
+module.exports = {
+  analyzeEmail,
+  isInternal,
+  isForward,
+  FREE_MAIL_DOMAINS,
+  // for the local-model comparison (intake/localIntakeAgent.js)
+  SYSTEM_PROMPT,
+  ANALYSIS_SCHEMA,
+  renderEmail,
+  flatten,
+  emptyToNull,
+};

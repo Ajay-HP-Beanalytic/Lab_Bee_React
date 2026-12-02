@@ -5,6 +5,7 @@
 const PRICES = {
   "claude-opus-5-5": { input: 4, output: 20 },
   "claude-sonnet-5-5": { input: 2, output: 10 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
 };
 
 //Total input tokens of one response, including the cached prompt.

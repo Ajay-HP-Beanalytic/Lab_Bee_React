@@ -27,6 +27,8 @@ import AppsIcon from "@mui/icons-material/Apps";
 import AssignmentTurnedInIcon from "@mui/icons-material/AssignmentTurnedIn";
 import { Source } from "@mui/icons-material";
 import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
+import SmartToyIcon from "@mui/icons-material/SmartToy";
+import CompareArrowsIcon from "@mui/icons-material/CompareArrows";
 
 // Side-menu groups, in their usual order (a department's own group is shown first)
 export const MENU_GROUPS = [
@@ -59,6 +61,13 @@ export const MENU_ITEMS = [
     group: "general",
     icon: <Source />,
   },
+  {
+    key: "assistant",
+    label: "Ask Lab Bee (beta)",
+    path: "/ask_lab_bee",
+    group: "general",
+    icon: <SmartToyIcon />,
+  },
 
   {
     key: "rfq_inbox",
@@ -88,6 +97,13 @@ export const MENU_ITEMS = [
     path: "/quotation_essentials",
     group: "sales",
     icon: <NoteAddIcon />,
+  },
+  {
+    key: "quotation_settings",
+    label: "Quotation Settings",
+    path: "/quotation_settings",
+    group: "sales",
+    icon: <SettingsSuggestIcon />,
   },
   {
     key: "future_scope",
@@ -253,6 +269,13 @@ export const MENU_ITEMS = [
     path: "/user_management",
     group: "admin",
     icon: <ManageAccountsIcon />,
+  },
+  {
+    key: "ai_compare",
+    label: "Claude vs Local AI (temp)",
+    path: "/ai_compare",
+    group: "admin",
+    icon: <CompareArrowsIcon />,
   },
 ];
 

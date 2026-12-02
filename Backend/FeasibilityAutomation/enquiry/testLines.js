@@ -14,7 +14,7 @@
 //    never overwritten by the AI.
 
 const { db } = require("../../db");
-const { getClient } = require("../intake/claudeClient");
+const { forFeature } = require("../intake/claudeClient");
 const { createMatcher } = require("../masterData/testNameMatcher");
 const { calculatePrice } = require("../masterData/priceCalculator");
 const { PARAMS, METHODS } = require("../masterData/durationCalculator");
@@ -119,7 +119,7 @@ async function readValues(requestId, { by = null, force = false } = {}) {
   const typeByCode = new Map(types.map((t) => [t.code, t]));
   const model = process.env.CLAUDE_QUOTE_MODEL || process.env.CLAUDE_INTAKE_MODEL || "claude-sonnet-5-5";
   const catalogue = types.map((t) => `${t.department} ${t.code}: ${t.name}${t.aliases ? ` (also: ${t.aliases})` : ""}`).join("\n");
-  const response = await getClient().messages.create({
+  const response = await forFeature("test_lines").messages.create({
     model,
     max_tokens: 8000,
     system: [{ type: "text", text: `${SYSTEM_PROMPT}\n\nTest type catalogue:\n${catalogue}`, cache_control: { type: "ephemeral" } }],

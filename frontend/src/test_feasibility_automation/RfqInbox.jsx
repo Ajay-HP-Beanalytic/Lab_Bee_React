@@ -34,7 +34,7 @@ import DateRangeFilter from "../common/DateRangeFilter";
 import RfqRequestDetails from "./RfqRequestDetails";
 import StageTrack from "./StageTrack";
 import { downloadEnquiriesExcel } from "./enquiryExport";
-import { STAGES, VIEWS, MONTHS, lateness, rupees, rfqReference, formatDateTime, receivedOf, inPeriod, periodDates } from "./rfqInboxHelpers";
+import { STAGES, VIEWS, MONTHS, SERVICE_LABELS, lateness, rupees, rfqReference, formatDateTime, receivedOf, inPeriod, periodDates } from "./rfqInboxHelpers";
 
 const REFRESH_MS = 60 * 1000;
 
@@ -196,7 +196,7 @@ export default function RfqInbox() {
         ) : (
           <Box display="flex" gap={0.5}>
             {(params.value || "").split(",").filter(Boolean).map((d) => (
-              <Chip key={d} size="small" variant="outlined" label={d} color={d === "TS1" ? "primary" : "secondary"} />
+              <Chip key={d} size="small" variant="outlined" label={d === "SERVICES" ? "Services" : d} color={d === "TS1" ? "primary" : d === "SERVICES" ? "info" : "secondary"} />
             ))}
           </Box>
         ),
@@ -302,7 +302,12 @@ export default function RfqInbox() {
               </Tooltip>
             )}
             {f.urgent && <Chip size="small" variant="outlined" color="error" label="Urgent" sx={{ height: 20, fontSize: 11 }} />}
-            {f.non_testing_service && <Chip size="small" variant="outlined" color="info" label="Non-testing" sx={{ height: 20, fontSize: 11 }} />}
+            {f.slot_request && <Chip size="small" variant="outlined" color="success" label="Slot request" sx={{ height: 20, fontSize: 11 }} />}
+            {f.non_testing_service && (
+              <Tooltip title={(f.services || []).map((v) => `${SERVICE_LABELS[v.service_type] || v.service_type}: ${v.request || ""}`).join("; ") || "Asks for non-testing work"}>
+                <Chip size="small" variant="outlined" color="info" label={f.service_enquiry ? "Services only" : "Non-testing"} sx={{ height: 20, fontSize: 11 }} />
+              </Tooltip>
+            )}
             {f.free_mail_sender && <Chip size="small" variant="outlined" color="warning" label="Free mail" sx={{ height: 20, fontSize: 11 }} />}
           </Box>
         );

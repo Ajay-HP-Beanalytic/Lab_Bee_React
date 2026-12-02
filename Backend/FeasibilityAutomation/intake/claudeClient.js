@@ -31,4 +31,25 @@ const getClient = () => {
   return client;
 };
 
-module.exports = { getClient };
+// Client for one Lab Bee feature (aiUsage.js FEATURES): messages.create and
+// messages.stream as in the SDK, and the tokens of every answer are logged.
+const forFeature = (feature) => {
+  const { logUsage } = require("./aiUsage");
+  const c = getClient();
+  return {
+    messages: {
+      create: (body, options) => {
+        const p = c.messages.create(body, options);
+        p.then((r) => logUsage(feature, body.model, r?.usage)).catch(() => {});
+        return p;
+      },
+      stream: (body, options) => {
+        const s = c.messages.stream(body, options);
+        s.finalMessage().then((r) => logUsage(feature, body.model, r?.usage)).catch(() => {});
+        return s;
+      },
+    },
+  };
+};
+
+module.exports = { getClient, forFeature };

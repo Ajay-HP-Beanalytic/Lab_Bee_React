@@ -130,13 +130,13 @@ async function dashboard({ from, to, department } = {}) {
     months.set(k, m);
   }
 
-  // By team: TS1 only, TS2 only, both
-  const teams = ["TS1", "TS2", "TS1,TS2"].map((d) => {
+  // By team: TS1 only, TS2 only, both, and services only (reliability / software / training)
+  const teams = ["TS1", "TS2", "TS1,TS2", "SERVICES"].map((d) => {
     const list = rows.filter((r) => (r.departments || "TS1,TS2") === d);
     const w = list.filter((r) => r.stage === "won");
     const l = list.filter((r) => r.stage === "lost");
     return {
-      team: d.replace(",", " + "),
+      team: d === "SERVICES" ? "Services" : d.replace(",", " + "),
       received: list.length,
       quoted: list.filter((r) => r.quoted).length,
       won: w.length,
