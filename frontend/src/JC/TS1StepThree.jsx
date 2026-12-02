@@ -8,13 +8,13 @@ import { UserContext } from "../Pages/UserContext";
 
 export default function TS1StepThree() {
   const jobcardStore = useJobCardStore();
-  const { loggedInUser, loggedInUserRole, access } = useContext(UserContext);
+  const { loggedInUserRole, access } = useContext(UserContext);
 
   const getUsersAsOptions = useJobCardStore((state) => state.getUsersAsOptions);
   const usersOptions = getUsersAsOptions();
-  // Step 1 of closing (Test Completed): the job card owner, the Lab Manager or Administration
-  const canCompleteTests =
-    loggedInUserRole === "Lab Manager" || !!access?.isAdmin || (!!jobcardStore.jcOwner && jobcardStore.jcOwner === loggedInUser);
+  // Step 1 of closing (Test Completed): anyone who can edit TS1 job cards (test engineers,
+  // the job card owner, the Lab Manager, Administration); the test checklist must be done
+  const canCompleteTests = true;
   const JC_STATUS_FIELDS = getJcStatusFields(
     usersOptions,
     loggedInUserRole,

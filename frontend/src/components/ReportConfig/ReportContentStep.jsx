@@ -26,6 +26,8 @@ import RestoreIcon from "@mui/icons-material/Restore";
 import PlaylistAddCheckIcon from "@mui/icons-material/PlaylistAddCheck";
 import { COLUMN_TEXT, FAMILIES, eutRowsOf, specsFor, withFamily } from "../../Reports/reportLayouts";
 import SectionCard from "./SectionCard";
+import BoldTextField from "../BoldTextField";
+import RichTextEditor from "../RichTextEditor";
 
 const HINT = {
   eutSerial: "Serial numbers, or Refer Table-02",
@@ -308,8 +310,14 @@ export default function ReportContentStep({ value, onChange, eutRows = [], allEu
               />
             </Stack>
             <Grid container spacing={1.5}>
-              {columns.map((c) => (
-                <Grid item xs={12} sm={c === "profile" || c === "observation" || c === "test" ? 6 : 3} key={c}>
+              {columns.map((c) =>
+                c === "observation" ? (
+                  // formatted observation (bold / italic / underline / lists), printed as typed
+                  <Grid item xs={12} sm={6} key={c}>
+                    <RichTextEditor compact label={COLUMN_TEXT[c]} value={row[c] || ""} minHeight={40} onChange={(html) => setRow(i, { [c]: html })} />
+                  </Grid>
+                ) : (
+                <Grid item xs={12} sm={c === "profile" || c === "test" ? 6 : 3} key={c}>
                   <TextField
                     fullWidth
                     size="small"
@@ -325,7 +333,8 @@ export default function ReportContentStep({ value, onChange, eutRows = [], allEu
                     }}
                   />
                 </Grid>
-              ))}
+                )
+              )}
               {family.specs && (
                 <>
                   <Grid item xs={12} sm={5}>
@@ -401,11 +410,12 @@ export default function ReportContentStep({ value, onChange, eutRows = [], allEu
               />
             </Grid>
             <Grid item xs={12}>
-              <TextField
+              <BoldTextField
                 fullWidth
                 multiline
                 minRows={3}
                 size="small"
+                helperText="Select words and press B to print them bold"
                 label="Rows - one per line, cells separated by |"
                 placeholder={"Samples of chromatised Plate | No Corrosion Observed"}
                 value={value.table3.rows || ""}

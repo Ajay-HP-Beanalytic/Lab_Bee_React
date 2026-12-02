@@ -12,6 +12,8 @@ import { AlignmentType, TableRow } from "docx";
 import {
   createHeaderCell,
   createCenteredDataCell,
+  createBoldMarkedCell,
+  createRichCell,
   createCaptionParagraph,
   createDataTable,
   createTableHeadingParagraph,
@@ -54,7 +56,11 @@ export const createTestDetailsInfoTable = (comprehensiveData, reportConfig) => {
       new TableRow({
         children: [
           createCenteredDataCell(`${index + 1}.`, { width: 8 }),
-          ...columns.map((c) => createCenteredDataCell(c === "chamber" ? row.chamber || chambersOf(row) : row[c] || "", { width: widthOf(c) })),
+          ...columns.map((c) =>
+            c === "observation"
+              ? createRichCell(row[c] || "", { width: widthOf(c) }) // bold / italic / underline / lists as typed
+              : createCenteredDataCell(c === "chamber" ? row.chamber || chambersOf(row) : row[c] || "", { width: widthOf(c) })
+          ),
         ],
       })
   );
@@ -81,7 +87,7 @@ export const createTestDetailsInfoTable = (comprehensiveData, reportConfig) => {
         ...t3.rows.map(
           (r, k) =>
             new TableRow({
-              children: [createCenteredDataCell(`${k + 1}.`, { width: 8 }), ...Array.from({ length: n }, (_, i) => createCenteredDataCell(r[i] || "", { width: w }))],
+              children: [createCenteredDataCell(`${k + 1}.`, { width: 8 }), ...Array.from({ length: n }, (_, i) => createBoldMarkedCell(r[i] || "", { width: w }))],
             })
         ),
       ])

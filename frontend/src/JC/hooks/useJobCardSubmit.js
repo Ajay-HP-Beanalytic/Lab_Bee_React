@@ -78,7 +78,7 @@ const useJobCardSubmit = () => {
     }
 
     const validationErrors = [
-      ...jobCardValidators.validateJobCard(formData, loggedInUserDepartment),
+      ...jobCardValidators.validateJobCard(formData, loggedInUserDepartment, { isNew: !id }),
       ...jobCardValidators.validateTestRows(testDetailsRows),
     ];
     if (validationErrors.length > 0) {
@@ -131,7 +131,11 @@ const useJobCardSubmit = () => {
         const tests = err.response?.data?.step === "tests";
         toast.error(
           <div>
-            {saved && <div style={{ marginBottom: 4 }}>Your other changes were saved; only the JC status was not changed.</div>}
+            {saved && (
+              <div style={{ marginBottom: 4 }}>
+                Your other changes were saved; only the JC status was not changed. Fix the items below and click Save again (the status stays selected).
+              </div>
+            )}
             <b>{tests ? "The tests can't be marked completed yet." : "The job card can't be closed yet."}</b>
             {open ? " Finish these first (see the job card checklist):" : ` ${err.response?.data?.message || ""}`}
             {open && (
@@ -179,7 +183,9 @@ const useJobCardSubmit = () => {
         try {
           await axios.post(url, jobCardPayload);
         } catch (err) {
-          if (showChecklistError(err, true)) return { success: false, reload: true };
+          // the form reloads what is saved, but keeps the status asked for, so the user only
+          // fixes what is listed and saves once more
+          if (showChecklistError(err, true)) return { success: false, reload: true, keepStatus: formData.jcStatus };
           throw err;
         }
       } else {

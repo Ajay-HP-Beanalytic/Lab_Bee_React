@@ -21,7 +21,7 @@ import axios from "axios";
 import { getCurrentMonthYear } from "../functions/UtilityFunctions";
 import { DataGrid } from "@mui/x-data-grid";
 import DateRangeFilter from "../common/DateRangeFilter";
-import SearchBar from "../common/SearchBar";
+import JobcardSearch from "../components/JobcardSearch";
 import dayjs from "dayjs";
 import EmptyCard from "../common/EmptyCard";
 import Loader from "../common/Loader";
@@ -35,6 +35,7 @@ import InsightsIcon from "@mui/icons-material/Insights";
 import ConfirmationDialog from "../common/ConfirmationDialog";
 import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
 import { toast } from "react-toastify";
+import RichTextView from "../components/RichTextView";
 
 const STATUS_COLORS = { "Open": "warning", "Running": "info", "Test Completed": "secondary", "Closed": "success" };
 
@@ -70,7 +71,10 @@ export default function JCHome() {
   // eslint-disable-next-line no-unused-vars
   const [selectedJCDateRange, setSelectedJCDateRange] = useState(null);
 
-  const [searchInputTextOfJC, setSearchInputTextOfJC] = useState("");
+  // Search of all job cards (any month): null = not searching, the month view is shown
+  const [searchResults, setSearchResults] = useState(null);
+  const [searchInfo, setSearchInfo] = useState(null);
+  const [searching, setSearching] = useState(false);
 
   const [filteredJcData, setFilteredJcData] = useState(jcTableData);
   const [statusFilter, setStatusFilter] = useState(""); // "" = all statuses
@@ -223,7 +227,7 @@ export default function JCHome() {
       label: "JC Close Date",
       value: `${jcCloseDate ? dayjs(jcCloseDate).format("DD/MM/YYYY") : ""}`,
     },
-    { label: "Observations", value: ` ${observations}` },
+    { label: "Observations", value: <RichTextView value={observations || ""} />, wide: true },
   ];
 
   // Everyone who can open TS1 job cards (menu access) sees their details
@@ -378,12 +382,13 @@ export default function JCHome() {
 
   //useEffect to filter the table based on the search input
   useEffect(() => {
-    setFilteredJcData(jcTableData);
-  }, [jcTableData, refresh, location.state]);
+    setFilteredJcData(searchResults ?? jcTableData);
+  }, [jcTableData, searchResults, refresh, location.state]);
 
   // Reports column: one call for the job cards in the table
   useEffect(() => {
-    const jcNumbers = [...new Set((jcTableData || []).map((r) => r.jc_number).filter(Boolean))];
+    // the month's job cards, or the search results (any month)
+    const jcNumbers = [...new Set((searchResults ?? jcTableData ?? []).map((r) => r.jc_number).filter(Boolean))];
     if (!jcNumbers.length) return undefined;
     let live = true;
     const load = () =>
@@ -397,7 +402,7 @@ export default function JCHome() {
       live = false;
       window.removeEventListener("ts1-reports-changed", load);
     };
-  }, [jcTableData]);
+  }, [jcTableData, searchResults]);
 
   //If data is loading then show Loading text
   // Opened from the Reports board: show that job card straight away (and its report window)
@@ -688,29 +693,10 @@ export default function JCHome() {
     setJcTableData(originalJcTableData);
   };
 
-  //Start the search filter using the searchbar
-  const onChangeOfSearchInputOfJC = (e) => {
-    const searchText = e.target.value;
-    setSearchInputTextOfJC(searchText);
-    filterDataGridTable(searchText);
-  };
-
-  //Function to filter the table
-  const filterDataGridTable = (searchValue) => {
-    const filtered = jcTableData.filter((row) => {
-      return Object.values(row).some(
-        (value) =>
-          value != null &&
-          value.toString().toLowerCase().includes(searchValue.toLowerCase()),
-      );
-    });
-    setFilteredJcData(filtered);
-  };
-
-  //Clear the search filter
-  const onClearSearchInputOfJC = () => {
-    setSearchInputTextOfJC("");
-    setFilteredJcData(jcTableData);
+  // Search results of all job cards (null: back to the month view)
+  const onSearchResults = (rows, info = null) => {
+    setSearchResults(rows);
+    setSearchInfo(rows ? info : null);
   };
 
   //Functiopn to redirect to new jc create page:
@@ -917,14 +903,18 @@ export default function JCHome() {
           </Grid>
 
           <Grid item xs={12} md={4} container justifyContent="flex-end">
-            <SearchBar
-              placeholder="Search JC"
-              searchInputText={searchInputTextOfJC}
-              onChangeOfSearchInput={onChangeOfSearchInputOfJC}
-              onClearSearchInput={onClearSearchInputOfJC}
-            />
+            <JobcardSearch lab="ts1" onResults={onSearchResults} onSearching={setSearching} />
           </Grid>
         </Grid>
+        {(searching || searchInfo) && (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+            {searching
+              ? "Searching all job cards..."
+              : searchInfo.error
+                ? "The search failed. Try again."
+                : `Search results from all months: ${searchResults.length}${searchInfo.more ? "+ (showing the latest 300)" : ""} job card(s) for "${searchInfo.query}". Clear the search to go back to the month view.`}
+          </Typography>
+        )}
 
         {(
           <>

@@ -1,7 +1,8 @@
 // Job card allocation for TS1 and TS2: the owner (in charge) and supporting staff of
 // a job card, who is working / free, and the columns this needs.
 //
-// TS1: the Lab Manager or Administration assign a job card to anyone in TS1 Testing.
+// TS1: the person who creates a job card is its owner; the Lab Manager or Administration
+// change it (to anyone in TS1 Testing).
 // TS2: the Lab Manager(EMI), the Lab Incharge or Administration assign it to anyone
 // in TS2 Testing (the TS2 owner is the job card's "JC Incharge").
 // Anyone else with access can take a job card that has no owner yet; the owner (or an
@@ -18,6 +19,8 @@ const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => 
 
 const CLOSED = ["Close", "Closed"];
 const MAX_SUPPORT = 10;
+// NAS upload confirmed, or not needed for the test ("NA")
+const NAS_DONE = ["Yes", "NA"];
 
 // Where each lab keeps its job cards and tests
 const LABS = {
@@ -63,8 +66,8 @@ const COLUMNS = {
     ["jc_owner_assigned_at", "DATETIME NULL"],
   ],
   tests_details: [
-    ["photosOnNas", "VARCHAR(5) NULL"], // photos (test started by) on the BEA NAS: Yes / No
-    ["graphsOnNas", "VARCHAR(5) NULL"], // graphs (test ended by) on the BEA NAS: Yes / No
+    ["photosOnNas", "VARCHAR(5) NULL"], // photos (test started by) on the BEA NAS: Yes / No / NA
+    ["graphsOnNas", "VARCHAR(5) NULL"], // graphs (test ended by) on the BEA NAS: Yes / No / NA
   ],
   emi_jobcards: [
     ["jcSupportStaff", "TEXT NULL"],
@@ -171,8 +174,11 @@ async function setOwner(req) {
 
   const assignerText = lab === LABS.ts1 ? "the Lab Manager or Administration" : "the Lab Manager, the Lab Incharge or Administration";
   if (!canAssign) {
-    // Others may only take a job card with no owner yet, and then (as its owner) set its supporting staff
-    if (ownerChanged && !(owner === me.user.name && !oldOwner)) {
+    // TS1: the person who creates a job card is its owner, and only the Lab Manager or
+    // Administration change it. TS2: others may take a job card with no owner yet.
+    // Either way the owner sets the supporting staff.
+    const mayTake = lab !== LABS.ts1 && owner === me.user.name && !oldOwner;
+    if (ownerChanged && !mayTake) {
       throw fail(403, oldOwner ? `Only ${assignerText} can change the owner (${oldOwner})` : `Only ${assignerText} can assign a job card to someone else`);
     }
     if (supportChanged && owner !== me.user.name) throw fail(403, `Only the job card owner or ${assignerText} can change the supporting staff`);
@@ -300,7 +306,7 @@ async function board(req) {
       runningTests: list.filter(running).map((x) => x.testName),
       notStarted: list.filter((x) => !x.startDate).length,
       // tests started / ended without the NAS upload confirmed (TS1)
-      nasPending: t.nas ? list.filter((x) => (x.startDate && x.photosOnNas !== "Yes") || (ended(x) && x.graphsOnNas !== "Yes")).length : 0,
+      nasPending: t.nas ? list.filter((x) => (x.startDate && !NAS_DONE.includes(x.photosOnNas)) || (ended(x) && !NAS_DONE.includes(x.graphsOnNas))).length : 0,
       readyToClose: list.length > 0 && done === list.length,
       closed: CLOSED.includes(j.status),
     };

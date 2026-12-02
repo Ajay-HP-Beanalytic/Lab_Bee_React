@@ -9,12 +9,16 @@ export const jobCardValidators = {
   /**
    * Validate Job Card form data before submission
    */
-  validateJobCard: (data) => {
+  // isNew: creating the job card (the item received date is needed to create it)
+  validateJobCard: (data, _department, { isNew = false } = {}) => {
     const errors = [];
 
     // Required field validations
     if (!String(data.companyName || "").trim()) {
       errors.push({ field: "companyName", message: "Company name is required" });
+    }
+    if (isNew && (!data.itemReceivedDate || !dayjs(data.itemReceivedDate).isValid())) {
+      errors.push({ field: "itemReceivedDate", message: "Item Received Date is required" });
     }
     if (!data.jcOpenDate) {
       errors.push({

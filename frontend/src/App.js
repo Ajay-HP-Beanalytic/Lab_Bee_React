@@ -59,6 +59,7 @@ import ChamberBreakdowns from "./JC/Breakdowns/ChamberBreakdowns";
 import AskLabBee from "./Assistant/AskLabBee";
 import AiCompare from "./Assistant/AiCompare";
 import QuotationSettings from "./Quote/QuotationSettings";
+import JCSettings from "./JC/JCSettings";
 import JobCardsInsights from "./JC/Dashboards/JobCardsInsights";
 import JCAllocation from "./JC/JCAllocation";
 import ReportsInsights from "./JC/Dashboards/ReportsInsights";
@@ -265,6 +266,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <ReportsInsights />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="jc_settings"
+            element={
+              <ProtectedRoute>
+                <JCSettings />
               </ProtectedRoute>
             }
           />
