@@ -63,6 +63,7 @@ import JCSettings from "./JC/JCSettings";
 import JobCardsInsights from "./JC/Dashboards/JobCardsInsights";
 import JCAllocation from "./JC/JCAllocation";
 import ReportsInsights from "./JC/Dashboards/ReportsInsights";
+import GraphMakerPage from "./GraphMaker/GraphMakerPage";
 import EMIJCPrintPage from "./EMI/EMIJCPrintPage";
 
 function App() {
@@ -258,6 +259,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <JobCardsInsights />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="ts1_graph_maker"
+            element={
+              <ProtectedRoute>
+                <GraphMakerPage />
               </ProtectedRoute>
             }
           />

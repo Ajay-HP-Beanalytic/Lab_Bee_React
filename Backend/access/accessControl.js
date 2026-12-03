@@ -22,7 +22,7 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 const MENU_KEYS = [
   "home", "org_docs", "assistant",
   "rfq_inbox", "rfq_dashboard", "future_scope", "quotations", "quotation_essentials", "quotation_settings", "marketing",
-  "ts1_jobcards", "ts1_jc_allocation", "ts1_reports", "ts1_slot_booking", "ts1_chambers", "ts1_breakdowns", "ts1_hours", "ts1_jc_essentials", "ts1_jc_settings",
+  "ts1_jobcards", "ts1_jc_allocation", "ts1_reports", "ts1_graph_maker", "ts1_slot_booking", "ts1_chambers", "ts1_breakdowns", "ts1_hours", "ts1_jc_essentials", "ts1_jc_settings",
   "ts2_jobcards", "ts2_jc_allocation", "ts2_slot_booking", "ts2_calibration",
   "nabl_scope", "test_types", "test_pricing", "chamber_specs", "test_durations",
   "projects",
@@ -111,6 +111,11 @@ const NEW_MENUS = [
   // JC Settings: the Lab Manager (Administration always has every menu)
   ["ts1_jc_settings", [], ["Lab Manager"]],
 ];
+// New items given once to everyone who has another item: [key, copied from]
+const COPIED_MENUS = [
+  // Graph Maker: whoever has TS1 job cards (as the Reports menu)
+  ["ts1_graph_maker", "ts1_jobcards"],
+];
 async function grantNewMenus() {
   for (const [key, departments, roles = []] of NEW_MENUS) {
     const [given] = await query("SELECT 1 AS x FROM labbee_menu_access WHERE menu_key = ? LIMIT 1", [key]);
@@ -119,6 +124,15 @@ async function grantNewMenus() {
     for (const d of depts) await query("INSERT IGNORE INTO labbee_menu_access (subject_type, subject_id, menu_key) VALUES ('department', ?, ?)", [d.id, key]);
     const roleRows = roles.length ? await query("SELECT id FROM labbee_roles WHERE name IN (?)", [roles]) : [];
     for (const r of roleRows) await query("INSERT IGNORE INTO labbee_menu_access (subject_type, subject_id, menu_key) VALUES ('role', ?, ?)", [r.id, key]);
+  }
+  for (const [key, from] of COPIED_MENUS) {
+    const [given] = await query("SELECT 1 AS x FROM labbee_menu_access WHERE menu_key = ? LIMIT 1", [key]);
+    if (given) continue;
+    await query(
+      `INSERT IGNORE INTO labbee_menu_access (subject_type, subject_id, menu_key)
+       SELECT subject_type, subject_id, ? FROM labbee_menu_access WHERE menu_key = ?`,
+      [key, from]
+    );
   }
 }
 
