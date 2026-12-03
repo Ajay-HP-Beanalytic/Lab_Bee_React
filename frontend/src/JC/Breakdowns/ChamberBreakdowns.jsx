@@ -489,7 +489,7 @@ export default function ChamberBreakdowns() {
         </>
       )}
       {tab === "spares" && <SparesTab spares={spares} meta={meta} onChanged={load} />}
-      {tab === "dashboard" && meta.me.isAdmin && <BreakdownDashboard />}
+      {tab === "dashboard" && meta.me.isAdmin && <BreakdownDashboard onExport={exportExcel} />}
 
       {editing && (
         <BreakdownDialog

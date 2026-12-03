@@ -119,6 +119,7 @@ async function reportsDashboard(req) {
   const [ended] = await query(
     `SELECT COUNT(*) AS n FROM tests_details t JOIN bea_jobcards j ON j.jc_number = t.jc_number
      WHERE j.jc_category = 'TS1' AND t.endDate >= ? AND t.endDate <= ?
+       AND t.id NOT IN (SELECT test_detail_id FROM ts1_test_no_report)
      ${text ? "AND (t.jc_number LIKE ? OR t.testName LIKE ? OR j.company_name LIKE ?)" : ""}`,
     [dayAgo.format("YYYY-MM-DD HH:mm:ss"), now.format("YYYY-MM-DD HH:mm:ss"), ...(text ? [like, like, like] : [])],
   );
@@ -148,10 +149,6 @@ async function reportsDashboard(req) {
   const allowedHours = (Number(due.prepare) + Number(due.review) + Number(due.send)) * 24;
   let onTime = 0;
   let sentCount = 0;
-  let returnedReports = 0;
-  let judgedReports = 0;
-  let changedReports = 0;
-  let customerReports = 0;
   for (const { end, first } of byReport.values()) {
     const reviewedAt = first.approve || first.skip_review;
     span("prepare", end, first.draft);
@@ -163,11 +160,15 @@ async function reportsDashboard(req) {
       sentCount += 1;
       if (between(end, first.draft_sent) <= allowedHours) onTime += 1;
     }
-    if (first.approve || first.return) judgedReports += 1;
-    if (first.return) returnedReports += 1;
-    if (first.draft_sent) customerReports += 1;
-    if (first.changes_requested) changedReports += 1;
   }
+  // Shares in the period: of the reports reviewed (approved / returned) in it, those
+  // returned in it; of the reports whose draft went to the customer in it, those the
+  // customer asked to change in it
+  const idsWith = (actions) => new Set(periodEvents.filter((e) => actions.includes(e.action)).map((e) => e.workflow_id));
+  const judgedReports = idsWith(["approve", "return"]);
+  const returnedReports = [...idsWith(["return"])].filter((id) => judgedReports.has(id)).length;
+  const customerReports = idsWith(["draft_sent"]);
+  const changedReports = [...idsWith(["changes_requested"])].filter((id) => customerReports.has(id)).length;
 
   const trend = buckets(since, until, days);
   for (const e of periodEvents) {
@@ -233,13 +234,13 @@ async function reportsDashboard(req) {
       finals_sent: countOf(periodEvents, ["final_sent"]),
       review_skipped: countOf(periodEvents, ["skip_review"]),
       on_time_pct: pct(onTime, sentCount),
-      return_pct: pct(returnedReports, judgedReports),
-      changes_pct: pct(changedReports, customerReports),
+      return_pct: pct(returnedReports, judgedReports.size),
+      changes_pct: pct(changedReports, customerReports.size),
       median_hours: Object.fromEntries(Object.entries(spans).map(([k, v]) => [k, median(v)])),
       allowed_days: allowedHours / 24,
     },
     trend: trend.list(),
-    people: [...people.values()].sort((a, b) => b.drafts + b.reviews + b.sent - (a.drafts + a.reviews + a.sent)),
+    people: [...people.values()].filter((p) => p.drafts + p.reviews + p.sent > 0).sort((a, b) => b.drafts + b.reviews + b.sent - (a.drafts + a.reviews + a.sent)),
     customers: [...customers.values()].sort((a, b) => b.pending - a.pending),
     oldest: [...ours]
       .sort((a, b) => ageHours(b) - ageHours(a))
@@ -332,10 +333,9 @@ async function jobcardsDashboard(req) {
     engineers.set(name, p);
     return p;
   };
-  for (const t of periodTests) {
-    if (t.testStartedBy) engineer(t.testStartedBy).started += 1;
-    if (t.testEndedBy && t.endDate) engineer(t.testEndedBy).ended += 1;
-  }
+  // started: tests started in the period; ended: tests ended in it (they may have started earlier)
+  for (const t of periodTests) if (t.testStartedBy) engineer(t.testStartedBy).started += 1;
+  for (const t of tests) if (t.testEndedBy && within(t.endDate, since, until)) engineer(t.testEndedBy).ended += 1;
 
   const statusCount = (s) => jobcards.filter((j) => j.jc_status === s).length;
 

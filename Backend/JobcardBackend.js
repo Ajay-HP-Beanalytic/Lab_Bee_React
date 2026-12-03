@@ -243,6 +243,7 @@ function jobcardsAPIs(app, io, labbeeUsers) {
   require("./ts1/JobcardOwnerAPI").jobcardOwnerAPIs(app);
   // Search the TS1 and TS2 job cards (dashboards): company, customer, EUT, tests...
   require("./jobcardSearchAPI").jobcardSearchAPIs(app);
+  require("./jobcardCompaniesAPI").jobcardCompaniesAPIs(app);
 
   app.post("/api/jobcard", async (req, res) => {
     let me;

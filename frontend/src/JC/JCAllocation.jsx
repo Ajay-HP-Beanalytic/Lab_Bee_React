@@ -21,6 +21,11 @@ import {
   Typography,
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
+import FileDownloadIcon from "@mui/icons-material/FileDownload";
+import SettingsIcon from "@mui/icons-material/Settings";
+import CloseIcon from "@mui/icons-material/Close";
+import JCAllocationSettings from "./JCAllocationSettings";
+import * as XLSX from "xlsx";
 import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
 import dayjs from "dayjs";
 import { toast } from "react-toastify";
@@ -28,8 +33,83 @@ import { serverBaseAddress } from "../Pages/APIPage";
 import { PagedTable, SectionTitle, Tiles } from "./Dashboards/dashboardParts";
 import TablePeriodFilter, { usePeriodFilter } from "../common/TablePeriodFilter";
 
-const STATE_COLORS = { "Free": "success", "Has job cards": "warning", "Testing now": "info" };
+const STATE_COLORS = { "Free": "success", "Moderately loaded": "warning", "Occupied": "error" };
+// "Free · 2 JC": free now, with the job cards they own / support waiting
+const stateLabel = (p) => (p.state === "Free" && p.jobcardCount ? `Free · ${p.jobcardCount} JC` : p.state);
 const STATUS_COLORS = { "Open": "warning", "Running": "info", "Test Completed": "secondary", "Closed": "success", "Close": "success" };
+
+// Excel: the tiles, the team and the job cards shown in the table (current filters)
+function exportAllocation(data, rows, labName, periodLabel) {
+  const k = data.kpis;
+  const date = (v) => (v ? dayjs(v).format("DD-MM-YYYY") : "");
+  const wb = XLSX.utils.book_new();
+  const add = (name, list, widths) => {
+    const ws = XLSX.utils.json_to_sheet(list.length ? list : [{ "No data": "" }]);
+    if (widths) ws["!cols"] = widths.map((wch) => ({ wch }));
+    XLSX.utils.book_append_sheet(wb, ws, name);
+  };
+  add(
+    "Summary",
+    [
+      ["Exported on", dayjs().format("DD-MM-YYYY HH:mm")],
+      ["Exported by", data.me],
+      ["Job cards period", periodLabel],
+      ["People free", k.free],
+      ["Moderately loaded", k.moderately_loaded],
+      ["Occupied", k.occupied],
+      ["Occupied at (tests running)", data.settings?.occupiedAt],
+      ["Open job cards (workload)", k.open],
+      ["No owner yet", k.unassigned],
+      ["At Test Completed", k.test_completed],
+      [`Stale (no test activity in ${data.settings?.staleDays} days)`, k.stale],
+      ["Tests running", k.running_tests],
+      ["All tests ended", k.ready_to_close],
+      ["Open over 30 days", k.over_30_days],
+    ].map(([Item, Value]) => ({ Item, Value })),
+    [22, 30],
+  );
+  add(
+    "Team",
+    data.people.map((p) => ({
+      Name: p.name,
+      Role: p.role,
+      State: p.state,
+      "Tests running (started by them)": p.testsRunning,
+      "Running tests": p.runningTests.join("; "),
+      Owns: p.owned,
+      Supports: p.supporting,
+      "Job cards": p.jobcards.join(", "),
+    })),
+    [24, 20, 18, 14, 50, 7, 9, 60],
+  );
+  add(
+    "Job cards",
+    rows.map((r) => ({
+      "JC number": r.jcNumber,
+      "Open date": date(r.openDate),
+      "Days open": r.days ?? "",
+      Company: r.company,
+      Customer: r.customer,
+      Phone: r.phone,
+      Email: r.email,
+      Status: r.status,
+      Stale: r.stale ? "Yes" : "",
+      "Last test activity": date(r.lastActivity),
+      Owner: r.owner,
+      "Supporting staff": r.supportStaff.join(", "),
+      Tests: r.tests,
+      "Tests ended": r.ended,
+      "Tests running": r.running,
+      "Running tests": r.runningTests.join(", "),
+      "Not started": r.notStarted,
+      ...(data.nas ? { "NAS uploads to confirm": r.nasPending } : {}),
+      "Assigned by": r.assignedBy,
+      "Assigned on": r.assignedAt ? dayjs(r.assignedAt).format("DD-MM-YYYY HH:mm") : "",
+    })),
+    [16, 11, 9, 30, 20, 14, 26, 14, 7, 12, 20, 30, 6, 11, 13, 30, 11, ...(data.nas ? [12] : []), 20, 17],
+  );
+  XLSX.writeFile(wb, `${labName}_JC_Allocation_${dayjs().format("YYYY-MM-DD")}.xlsx`);
+}
 
 // Job card owner and supporting staff (Lab Manager / Lab Incharge / Administration, or
 // anyone taking a job card with no owner yet)
@@ -80,7 +160,7 @@ function AssignDialog({ lab, row, people, canAssign, me, onClose, onSaved }) {
                 <li {...props} key={n}>
                   <Box display="flex" justifyContent="space-between" width="100%" gap={1}>
                     <span>{n}</span>
-                    {p && <Chip size="small" color={STATE_COLORS[p.state]} variant="outlined" label={p.state === "Has job cards" ? `${p.owned + p.supporting} JC` : p.state} />}
+                    {p && <Chip size="small" color={STATE_COLORS[p.state]} variant="outlined" label={stateLabel(p)} />}
                   </Box>
                 </li>
               );
@@ -133,6 +213,7 @@ export default function JCAllocation({ lab = "ts1" }) {
   const fromDay = pf.from ? pf.from.format("YYYY-MM-DD") : "";
   const toDay = pf.to ? pf.to.format("YYYY-MM-DD") : "";
   const [editing, setEditing] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const title = lab === "ts2" ? "TS2 Job Card Allocation" : "TS1 Job Card Allocation";
 
   const load = useCallback(() => {
@@ -184,6 +265,7 @@ export default function JCAllocation({ lab = "ts1" }) {
     );
   }
   const k = data.kpis;
+  const occ = data.settings?.occupiedAt || 3;
   const mineCount = inView.filter((r) => r.owner === data.me || r.supportStaff.includes(data.me)).length;
   const unassignedCount = inView.filter((r) => !r.owner).length;
 
@@ -237,6 +319,7 @@ export default function JCAllocation({ lab = "ts1" }) {
             {r.tests ? `${r.ended}/${r.tests} ended` : "No tests yet"}
             {r.running > 0 && <Chip size="small" color="info" sx={{ ml: 0.5 }} label={`${r.running} running`} />}
             {r.readyToClose && <Chip size="small" color="success" sx={{ ml: 0.5 }} label="All ended" />}
+            {r.stale && <Chip size="small" color="warning" variant="outlined" sx={{ ml: 0.5 }} label="Stale" />}
             {data.nas && r.nasPending > 0 && <Chip size="small" color="warning" variant="outlined" sx={{ ml: 0.5 }} label={`${r.nasPending} NAS`} />}
           </Box>
         </Tooltip>
@@ -289,6 +372,17 @@ export default function JCAllocation({ lab = "ts1" }) {
             {data.canAssign ? " Assign a job card with Assign / Change." : ""}
           </Typography>
         </Box>
+        <Button
+          variant="outlined"
+          size="small"
+          startIcon={<FileDownloadIcon />}
+          onClick={() => exportAllocation(data, rows, lab === "ts2" ? "TS2" : "TS1", fromDay || toDay ? pf.label : "All open")}
+        >
+          Export to Excel
+        </Button>
+        <Button variant="outlined" size="small" startIcon={<SettingsIcon />} onClick={() => setSettingsOpen(true)}>
+          Settings
+        </Button>
         <Tooltip title="Reload">
           <IconButton onClick={load}>{loading ? <CircularProgress size={22} /> : <RefreshIcon />}</IconButton>
         </Tooltip>
@@ -296,23 +390,31 @@ export default function JCAllocation({ lab = "ts1" }) {
 
       <Tiles
         items={[
-          { label: "People free", value: k.free, hint: "No open job card and no test running" },
-          { label: "Testing now", value: k.testing_now, hint: "A test of theirs is running (started by them or on their job cards)" },
-          { label: "With job cards", value: k.with_jobcards, hint: "Own or support open job cards, no test running now" },
-          { label: "Open job cards", value: k.open },
+          { label: "People free", value: k.free, hint: "No running test started by them (may still own / support job cards)" },
+          { label: "Moderately loaded", value: k.moderately_loaded, hint: `1 to ${occ - 1} running tests started by them` },
+          { label: "Occupied", value: k.occupied, warn: true, hint: `${occ} or more running tests started by them, or a test that needs someone present` },
+          { label: "Open job cards", value: k.open, hint: "Workload: not at Test Completed and not stale" },
           { label: "No owner yet", value: k.unassigned, warn: true, onClick: () => setFilter("unassigned") },
-          { label: "Tests running", value: k.running_tests },
+          { label: "Stale", value: k.stale, warn: true, hint: `Opened over ${data.settings?.staleDays} days ago, no test started / ended since` },
+          { label: "Tests running", value: k.running_tests, hint: "Started and not ended (no end date yet counts as running)" },
           { label: "All tests ended", value: k.ready_to_close, hint: "Ready for the next step (Test Completed / reports)" },
           { label: "Open over 30 days", value: k.over_30_days, warn: true },
           ...(data.nas ? [{ label: "My NAS uploads to confirm", value: k.my_nas_pending, warn: true, hint: "Photos / graphs of my job cards not confirmed on the BEA NAS" }] : []),
         ]}
       />
 
-      <SectionTitle note="Free first. Hover a name to see their job cards">Team</SectionTitle>
+      <SectionTitle note="Free first. A person's load is the running tests they started. Hover a name for details">Team</SectionTitle>
       <Grid container spacing={1}>
         {data.people.map((p) => (
           <Grid item xs={12} sm={6} md={4} lg={3} key={p.name}>
-            <Tooltip title={p.jobcards.length ? p.jobcards.join(", ") : "No open job cards"}>
+            <Tooltip
+              title={
+                <Box>
+                  <div>{p.runningTests.length ? `Running: ${p.runningTests.join("; ")}` : "No running test started by them"}</div>
+                  <div>{p.jobcards.length ? `Job cards: ${p.jobcards.join(", ")}` : "No active job cards"}</div>
+                </Box>
+              }
+            >
               <Paper variant="outlined" sx={{ p: 1.25, height: "100%", borderLeft: 4, borderLeftColor: `${STATE_COLORS[p.state]}.main` }}>
                 <Box display="flex" justifyContent="space-between" alignItems="center" gap={1}>
                   <Box minWidth={0}>
@@ -323,10 +425,11 @@ export default function JCAllocation({ lab = "ts1" }) {
                       {p.role}
                     </Typography>
                   </Box>
-                  <Chip size="small" color={STATE_COLORS[p.state]} label={p.state} />
+                  <Chip size="small" color={STATE_COLORS[p.state]} label={stateLabel(p)} />
                 </Box>
                 <Typography variant="caption" color="text.secondary">
-                  Owns {p.owned} · Supports {p.supporting} · Tests running {p.testsRunning}
+                  Running {p.testsRunning}
+                  {p.presenceRunning ? ` (${p.presenceRunning} needs presence)` : ""} · Owns {p.owned} · Supports {p.supporting}
                 </Typography>
               </Paper>
             </Tooltip>
@@ -349,7 +452,7 @@ export default function JCAllocation({ lab = "ts1" }) {
               {fromDay || toDay
                 ? "Every job card opened in this period, closed ones too - newest first."
                 : "All time: the job cards not closed yet - newest first."}{" "}
-              The tiles and the team list always show today's open job cards.
+              The tiles and the team list always show today's workload (stale job cards and those at Test Completed are not counted).
             </Typography>
           </Box>
           <Stack mb={1} direction="row" gap={1} alignItems="center" flexWrap="wrap">
@@ -374,6 +477,18 @@ export default function JCAllocation({ lab = "ts1" }) {
           </Stack>
         <PagedTable rows={rows} columns={columns} rowKey={(r) => r.id} onRowClick={open} minWidth={1000} perPage={10} maxHeight={640} />
       </Paper>
+
+      <Dialog open={settingsOpen} onClose={() => setSettingsOpen(false)} fullWidth maxWidth="md">
+        <DialogTitle sx={{ display: "flex", alignItems: "center" }}>
+          <Box flex={1}>{lab === "ts2" ? "TS2" : "TS1"} allocation settings</Box>
+          <IconButton onClick={() => setSettingsOpen(false)} aria-label="Close">
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent dividers>
+          {settingsOpen && <JCAllocationSettings lab={lab} onSaved={load} />}
+        </DialogContent>
+      </Dialog>
 
       <AssignDialog
         lab={lab}

@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import { Grid } from "@mui/material";
-import { HBars, PagedTable, Panel, SectionTitle, Shell, Tiles, Trend, daysText, useDashboard } from "./dashboardParts";
+import { HBars, PagedTable, Panel, SectionTitle, Shell, Tiles, Trend, daysText, thisMonth, useDashboard } from "./dashboardParts";
 
 const when = (d) => (d ? dayjs(d).format("DD MMM, HH:mm") : "–");
 
@@ -16,7 +16,8 @@ const groupColumns = (label) => [
 /** TS1 job cards dashboard: today, what is running and open, and how the period went */
 export default function JobCardsInsights() {
   const navigate = useNavigate();
-  const board = useDashboard("/api/ts1/dashboards/jobcards");
+  // starts on this year and month; the period can be changed on the page
+  const board = useDashboard("/api/ts1/dashboards/jobcards", { defaultFilter: thisMonth() });
   const d = board.data;
   const openJc = (id) => navigate("/jobcard_dashboard", { state: { openJcId: id } });
 

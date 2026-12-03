@@ -13,7 +13,7 @@ export default function ReportsInsights() {
     <Shell title="Reports Dashboard" note="TS1 test reports: what went out, what is pending and how long it takes" backTo="/ts1_reports" backLabel="Reports" board={board}>
       {d && (
         <>
-          <SectionTitle note="Whatever the period chosen above">Last 24 hours</SectionTitle>
+          <SectionTitle note="Always the last 24 hours, whatever the period chosen above">Last 24 hours</SectionTitle>
           <Tiles
             items={[
               { label: "Reports sent to customers", value: d.last24.sent, hint: `${d.last24.drafts_sent} draft(s) and ${d.last24.finals_sent} final(s)` },
@@ -22,7 +22,7 @@ export default function ReportsInsights() {
               { label: "Reviewed", value: d.last24.reviewed },
               { label: "Returned by reviewer", value: d.last24.returned },
               { label: "Customer accepted", value: d.last24.accepted },
-              { label: "Tests ended (new reports)", value: d.last24.tests_ended },
+              { label: "Tests ended (new reports)", value: d.last24.tests_ended, hint: "R&D tests marked No report are not counted" },
               { label: "Became pending in 24 h", value: d.last24.new_pending, hint: "With the lab, reached their present stage in the last 24 hours", onClick: toBoard },
               { label: "Pending over 24 h", value: d.last24.pending_over_24, warn: true, hint: "With the lab, at their present stage for more than 24 hours", onClick: toBoard },
             ]}
@@ -61,11 +61,13 @@ export default function ReportsInsights() {
           <SectionTitle note={board.periodLabel}>The period</SectionTitle>
           <Tiles
             items={[
+              { label: "Drafts made", value: d.period.drafts_made },
               { label: "Drafts sent", value: d.period.drafts_sent },
               { label: "Finals issued", value: d.period.finals_issued },
+              { label: "Finals sent", value: d.period.finals_sent },
               { label: "Draft sent on time", value: pctText(d.period.on_time_pct), hint: `First draft sent within ${d.period.allowed_days} days of the test ending` },
-              { label: "Returned by reviewer", value: pctText(d.period.return_pct), hint: "Share of reviewed reports returned at least once" },
-              { label: "Customer asked for changes", value: pctText(d.period.changes_pct), hint: "Share of drafts sent" },
+              { label: "Returned by reviewer", value: pctText(d.period.return_pct), hint: "Of the reports reviewed in the period, those returned in it" },
+              { label: "Customer asked for changes", value: pctText(d.period.changes_pct), hint: "Of the drafts sent in the period, those the customer asked to change" },
               { label: "Reviews skipped", value: d.period.review_skipped },
               { label: "Test end → draft made", value: hoursText(d.period.median_hours.prepare), hint: "Median" },
               { label: "Review time", value: hoursText(d.period.median_hours.review), hint: "Median, sent for review → approved" },
