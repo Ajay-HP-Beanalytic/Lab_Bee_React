@@ -4,6 +4,9 @@ import {
   Box,
   Button,
   CircularProgress,
+  Dialog,
+  DialogContent,
+  DialogTitle,
   IconButton,
   LinearProgress,
   MenuItem,
@@ -19,6 +22,9 @@ import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import DeleteIcon from "@mui/icons-material/Delete";
 import DescriptionIcon from "@mui/icons-material/Description";
 import UploadFileIcon from "@mui/icons-material/UploadFile";
+import ShowChartIcon from "@mui/icons-material/ShowChart";
+import CloseIcon from "@mui/icons-material/Close";
+import GraphMaker from "../../GraphMaker/GraphMaker";
 import { toast } from "react-toastify";
 import { errorText } from "./reportWorkflow";
 import { deletePhoto, listPhotos, photoThumb, prepareGraphFile, reorderPhotos, updatePhoto, uploadPhotos } from "./reportPhotos";
@@ -75,6 +81,7 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
   const [files, setFiles] = useState([]);
   const [photos, setPhotos] = useState([]);
   const [busy, setBusy] = useState(null); // { done, total, name, section }
+  const [makeFor, setMakeFor] = useState(undefined); // the section a graph is being made for (null: no section)
   const family = FAMILIES[content?.family];
   const sampleWise = photoModeOf(content) === "sample";
   const places = sampleWise ? samplesOf(content, photos) : [];
@@ -166,6 +173,14 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
   if (!testDetailId) return <Alert severity="info">Save the job card first.</Alert>;
 
   const addButton = (section, label, variant = "contained") => (
+    <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+      {uploadButton(section, label, variant)}
+      <Button size="small" variant="outlined" startIcon={<ShowChartIcon />} disabled={!!busy} onClick={() => setMakeFor(section)} sx={{ whiteSpace: "nowrap" }}>
+        Make from data
+      </Button>
+    </Stack>
+  );
+  const uploadButton = (section, label, variant) => (
     <Button
       size="small"
       variant={variant}
@@ -263,6 +278,34 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
     </Stack>
   );
 
+  // Graph Maker: a graph picture from a CSV / Excel data file, added to this section
+  const maker = (
+    <Dialog open={makeFor !== undefined} onClose={() => setMakeFor(undefined)} fullWidth maxWidth="xl">
+      <DialogTitle sx={{ display: "flex", alignItems: "center" }}>
+        <Box sx={{ flex: 1 }}>
+          Make a graph from data
+          {makeFor && (
+            <Typography variant="body2" color="text.secondary">
+              For {batchOfGroup(makeFor) != null ? groupTitle(content, makeFor) : makeFor}
+            </Typography>
+          )}
+        </Box>
+        <IconButton onClick={() => setMakeFor(undefined)} aria-label="Close">
+          <CloseIcon />
+        </IconButton>
+      </DialogTitle>
+      <DialogContent dividers>
+        <GraphMaker
+          onUse={async (png) => {
+            const section = makeFor;
+            setMakeFor(undefined);
+            await add([png], section);
+          }}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+
   const progress = busy && (
     <Paper variant="outlined" sx={{ position: "sticky", top: 0, zIndex: 2, p: 1.25, mb: 1.5, bgcolor: "background.paper" }}>
       <Typography variant="body2" noWrap sx={{ fontWeight: 600 }} title={busy.name}>
@@ -291,6 +334,7 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
               : " No test data table (set in the Content step)."}
         </Typography>
         {progress}
+        {maker}
         <Stack spacing={1.5}>
           {batches.map((b) => {
             const list = files.filter((f) => batchOf(f) === b.testId);
@@ -334,6 +378,7 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
           {help} Each stage prints in this order: its photos, then the files below. Vibration files start on landscape pages, thermal cycling files on portrait pages.
         </Typography>
         {progress}
+        {maker}
         <Stack spacing={1.5}>
           {places.map((place) => {
             const list = files.filter((f) => sectionOf(f) === place);
@@ -375,6 +420,7 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
         {family?.landscapeGraphs ? " New files start on landscape pages, as in the lab's vibration and ESS reports." : ""}
       </Typography>
       {progress}
+        {maker}
       {files.length === 0 && <Alert severity="info">No graphs or documents yet.</Alert>}
       {fileList(files)}
     </Box>

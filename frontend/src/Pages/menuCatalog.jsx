@@ -27,6 +27,7 @@ import AppsIcon from "@mui/icons-material/Apps";
 import AssignmentTurnedInIcon from "@mui/icons-material/AssignmentTurnedIn";
 import { Source } from "@mui/icons-material";
 import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
+import ShowChartIcon from "@mui/icons-material/ShowChart";
 
 // Side-menu groups, in their usual order (a department's own group is shown first)
 export const MENU_GROUPS = [
@@ -126,6 +127,14 @@ export const MENU_ITEMS = [
     also: ["ts1_reports_insights"],
     group: "ts1",
     icon: <AssignmentTurnedInIcon />,
+  },
+  {
+    // a test graph picture from a CSV / Excel data file
+    key: "ts1_graph_maker",
+    label: "Graph Maker",
+    path: "/ts1_graph_maker",
+    group: "ts1",
+    icon: <ShowChartIcon />,
   },
   {
     key: "ts1_slot_booking",
