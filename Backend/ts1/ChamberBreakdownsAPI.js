@@ -548,10 +548,24 @@ const suggestedMin = (usedPerYear, leadDays) => Math.ceil((usedPerYear / 365) * 
 async function dashboard(req) {
   const me = await who(req);
   if (!me.isAdmin) throw fail(403, "The breakdown dashboard is for Administration only");
-  const days = Math.min(Math.max(parseInt(req.query.days) || 30, 1), 1500);
+  // The period: a date range (from / to, YYYY-MM-DD: also a chosen year or month), else
+  // the last `days` days. "Now" figures ignore it; the period ones never go past now.
   const now = dayjs();
-  const since = now.subtract(days, "day").startOf("day");
-  const periodHours = now.diff(since, "hour", true);
+  const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || "")) && dayjs(s).isValid();
+  let since;
+  let until = now;
+  if (isDate(req.query.from) && isDate(req.query.to)) {
+    since = dayjs(req.query.from).startOf("day");
+    until = dayjs(req.query.to).endOf("day");
+    if (until.isBefore(since)) [since, until] = [until.startOf("day"), since.endOf("day")];
+    if (until.isAfter(now)) until = now;
+    if (since.isAfter(until)) since = until.startOf("day");
+  } else {
+    since = now.subtract(Math.min(Math.max(parseInt(req.query.days) || 30, 1), 1500), "day").startOf("day");
+  }
+  const days = Math.max(Math.ceil(until.diff(since, "day", true)), 1);
+  const periodHours = Math.max(until.diff(since, "hour", true), 1);
+  const inRange = (d) => !!d && !dayjs(d).isBefore(since) && !dayjs(d).isAfter(until);
   const yearAgo = now.subtract(365, "day");
 
   const [all, chambers, spares] = await Promise.all([
@@ -560,22 +574,23 @@ async function dashboard(req) {
     loadSpares(me),
   ]);
   const open = all.filter((b) => b.status !== "closed");
-  const inPeriod = all.filter((b) => !dayjs(b.failed_at).isBefore(since));
+  const inPeriod = all.filter((b) => inRange(b.failed_at));
   // Hours each breakdown kept its chamber down inside the period
   const downIn = (b) => {
     const from = dayjs(b.failed_at).isBefore(since) ? since : dayjs(b.failed_at);
-    const to = b.repaired_at ? dayjs(b.repaired_at) : now;
-    return to.isBefore(since) ? 0 : Math.max(to.diff(from, "hour", true), 0);
+    let to = b.repaired_at ? dayjs(b.repaired_at) : now;
+    if (to.isAfter(until)) to = until;
+    return to.isBefore(since) || from.isAfter(until) ? 0 : Math.max(to.diff(from, "hour", true), 0);
   };
   const touching = all.filter((b) => downIn(b) > 0);
-  const repaired = all.filter((b) => b.repaired_at && !dayjs(b.repaired_at).isBefore(since));
+  const repaired = all.filter((b) => b.repaired_at && inRange(b.repaired_at));
   const repairHours = repaired.map((b) => b.downtime_hours);
   const totalDown = touching.reduce((s, b) => s + downIn(b), 0);
   const partsCost = (b) => b.parts.reduce((s, p) => s + (p.unit_cost || 0) * p.qty, 0);
 
   const unit = days <= 31 ? "day" : days <= 183 ? "week" : "month";
   const slots = new Map();
-  for (let d = since.startOf(unit); !d.isAfter(now); d = d.add(1, unit)) slots.set(d.format("YYYY-MM-DD"), { label: d.format(unit === "month" ? "MMM YY" : "DD MMM"), a: 0, b: 0 });
+  for (let d = since.startOf(unit); !d.isAfter(until); d = d.add(1, unit)) slots.set(d.format("YYYY-MM-DD"), { label: d.format(unit === "month" ? "MMM YY" : "DD MMM"), a: 0, b: 0 });
   const addTo = (date, key) => {
     const s = slots.get(dayjs(date).startOf(unit).format("YYYY-MM-DD"));
     if (s) s[key] += 1;

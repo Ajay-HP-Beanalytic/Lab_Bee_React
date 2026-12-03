@@ -55,6 +55,8 @@ export const pctText = (p) => (p == null ? "–" : `${p}%`);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DEFAULT_FILTER = { kind: "days", days: 30 };
+// This year and month: where every dashboard starts (the period can be changed on the page)
+export const thisMonth = () => ({ kind: "year", year: new Date().getFullYear(), month: new Date().getMonth() + 1 });
 
 // from / to (YYYY-MM-DD) of a chosen year, or of one month of it
 const yearMonthRange = (year, month) => {
@@ -67,8 +69,9 @@ const yearMonthRange = (year, month) => {
  * Loads one dashboard for the chosen period and search text.
  * Period: a preset ("Last 30 days"), a year (and month), or a date range.
  */
-export function useDashboard(path) {
-  const [filter, setFilter] = useState(DEFAULT_FILTER);
+export function useDashboard(path, { defaultFilter = thisMonth(), exportWith } = {}) {
+  const [initialFilter] = useState(defaultFilter);
+  const [filter, setFilter] = useState(initialFilter);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState(""); // the search text, sent after typing stops
   const [data, setData] = useState(null);
@@ -118,15 +121,17 @@ export function useDashboard(path) {
   const exportFile = async () => {
     setExporting(true);
     try {
-      await downloadExport(`${serverBaseAddress}${path}/export`, params, "export.xlsx");
+      // exportWith: a dashboard with its own export (made in the browser)
+      if (exportWith) await exportWith(params);
+      else await downloadExport(`${serverBaseAddress}${path}/export`, params, "export.xlsx");
     } catch (e) {
-      toast.error(e.message);
+      toast.error(e.response?.data?.error || e.message || "Could not export");
     } finally {
       setExporting(false);
     }
   };
 
-  return { filter, setFilter, search, setSearch, query, periodLabel, data, error, loading, load, allowed, accessLoaded: !!access, exportFile, exporting };
+  return { filter, setFilter, defaultFilter: initialFilter, search, setSearch, query, periodLabel, data, error, loading, load, allowed, accessLoaded: !!access, exportFile, exporting };
 }
 
 // Years to choose from: the years job cards were opened in, else this year back to 2023
@@ -139,7 +144,12 @@ function useYears() {
     };
     axios
       .get(`${serverBaseAddress}/api/getJCDateOptions`)
-      .then((r) => (r.data?.years?.length ? setYears(r.data.years.map(Number)) : fallback()))
+      // this year is always there (the dashboards can start on it)
+      .then((r) =>
+        r.data?.years?.length
+          ? setYears([...new Set([new Date().getFullYear(), ...r.data.years.map(Number)])].sort((a, b) => b - a))
+          : fallback(),
+      )
       .catch(fallback);
   }, []);
   return years;
@@ -217,7 +227,7 @@ function DashboardFilters({ board, searchPlaceholder }) {
             if (!r?.startDate || !r?.endDate) return;
             choose({ kind: "range", from: dayjs(r.startDate).format("YYYY-MM-DD"), to: dayjs(r.endDate).format("YYYY-MM-DD") });
           }}
-          onClickDateRangeSelectClearButton={() => setFilter(DEFAULT_FILTER)}
+          onClickDateRangeSelectClearButton={() => setFilter(board.defaultFilter || DEFAULT_FILTER)}
         />
       </Grid>
       <Grid item xs={12} md={4}>

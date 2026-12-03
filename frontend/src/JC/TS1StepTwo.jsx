@@ -23,6 +23,7 @@ import {
 import RenderFormFields from "../components/RenderFormFields";
 
 const TEST_SETUP = "TEST SETUP";
+const VIB_BOTH = "VIB-1 & VIB-2"; // same text as in the vibration tests' chamber list
 
 export default function TS1StepTwo() {
   const jobcardStore = useJobCardStore();
@@ -77,8 +78,16 @@ export default function TS1StepTwo() {
     } else if (column.id === "testChamber") {
       // Chambers of the selected category, and "TEST SETUP" for tests on a test setup
       // (flow meters, pressure gauges...), which skip the chamber calibration check
-      const chambers = selectedCategory ? jobcardStore.getChambersByCategory(selectedCategory) : [];
-      return chambers.some((c) => (c?.value || c) === TEST_SETUP) ? chambers : [...chambers, TEST_SETUP];
+      let chambers = selectedCategory ? jobcardStore.getChambersByCategory(selectedCategory) : [];
+      // Both vibration shakers in the list (ESS...): also offer them together, as the
+      // vibration tests do; the calibration check splits it into both chambers
+      const names = chambers.map((c) => String(c?.value || c));
+      const vib = names.filter((n) => /^\s*VIB[\s-]*0*[12]\s*$/i.test(n));
+      if (vib.length >= 2 && !names.some((n) => /VIB.*&.*VIB/i.test(n))) {
+        const at = Math.max(...vib.map((n) => names.indexOf(n))) + 1;
+        chambers = [...chambers.slice(0, at), { id: VIB_BOTH, label: VIB_BOTH, value: VIB_BOTH }, ...chambers.slice(at)];
+      }
+      return names.includes(TEST_SETUP) ? chambers : [...chambers, TEST_SETUP];
     } else if (column.id === "testStartedBy" || column.id === "testEndedBy") {
       return canSetAnyName ? usersOptions : ownNameOptions;
     } else if (

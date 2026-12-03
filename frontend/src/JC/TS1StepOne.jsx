@@ -15,6 +15,7 @@ import {
 
 import useJobCardStore from "./stores/jobCardStore";
 import RenderFormFields from "../components/RenderFormFields";
+import CompanyPicker from "../components/CompanyPicker";
 import RenderTable from "../functions/RenderTable";
 import FileUploadComponent from "../components/FileUploadComponent";
 
@@ -124,6 +125,18 @@ export default function TS1StepOne() {
               alignSelf="center"
               sx={{ padding: "10px" }}
             >
+              {/* Saved companies: fills the company name and address */}
+              <Grid item xs={12}>
+                <CompanyPicker
+                  name={jobcardStore.companyName}
+                  address={jobcardStore.companyAddress}
+                  onPick={(c) => {
+                    jobcardStore.setCompanyName(c.name);
+                    jobcardStore.setCompanyAddress(c.address);
+                  }}
+                />
+              </Grid>
+
               {/* Customer Information Fields - 2 columns */}
               <Grid item xs={12} sm={6} md={6}>
                 <RenderFormFields

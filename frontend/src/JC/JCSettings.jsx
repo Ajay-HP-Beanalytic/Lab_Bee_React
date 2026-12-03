@@ -32,6 +32,7 @@ import { toast } from "react-toastify";
 import { serverBaseAddress } from "../Pages/APIPage";
 import { UserContext } from "../Pages/UserContext";
 import { errorText } from "./ReportWorkflow/reportWorkflow";
+import JCAllocationSettings from "./JCAllocationSettings";
 
 const WHO = [
   ["anyone", "Anyone working on the job card"],
@@ -265,7 +266,8 @@ function ChecklistSettings({ canManage }) {
 
 /**
  * JC Settings (TS1): settings of the job cards, for the Lab Manager and Administration.
- * For now: the job card checklist (step 1 before Test Completed, step 2 before closing).
+ * The job card checklist (step 1 before Test Completed, step 2 before closing) and the
+ * allocation board settings (who is free / occupied, tests that need someone present).
  */
 export default function JCSettings() {
   const { access, loggedInUserRole } = useContext(UserContext);
@@ -293,8 +295,10 @@ export default function JCSettings() {
         <>
           <Tabs value={tab} onChange={(e, v) => setTab(v)} variant="scrollable" sx={{ mb: 2 }}>
             <Tab value="checklist" label="Job card checklist" />
+            <Tab value="allocation" label="Job card allocation" />
           </Tabs>
           {tab === "checklist" && <ChecklistSettings canManage={canManage} />}
+          {tab === "allocation" && <JCAllocationSettings lab="ts1" />}
         </>
       )}
     </Box>

@@ -4,8 +4,9 @@ import { HBars, PagedTable, Panel, SectionTitle, Shell, Tiles, Trend, hoursText,
 const rupees = (n) => (n == null ? "–" : `₹${Number(n).toLocaleString("en-IN")}`);
 
 /** Downtime, what fails, what it costs, and which spares to keep */
-export default function BreakdownDashboard() {
-  const board = useDashboard("/api/ts1/breakdowns/dashboard");
+export default function BreakdownDashboard({ onExport }) {
+  // Export: the breakdowns page's Excel file (all breakdowns, spares and stock movements)
+  const board = useDashboard("/api/ts1/breakdowns/dashboard", { exportWith: onExport });
   const d = board.data;
   return (
     <Shell title="Breakdown Dashboard" note="For planning maintenance, procurement and spare parts stock" board={board}>
