@@ -265,6 +265,29 @@ export const prepareReportData = (comprehensiveData) => {
     currentTestEutRows: currentTestEutRows, // Only EUTs used in this specific test
     eutMatch, // "serial": matched by the test's EUT serial no.; "all": none matched, all EUTs; "none"
 
+    // Test start / end of a report of several test rows, the rows in the order they started:
+    // ESS from the first vibration run's (RV1) start to the last vibration run's (RV2) end,
+    // batches from the first batch's start to the last batch's end. A missing date (or an end
+    // before the start) falls back to the earliest start / latest end of all the rows.
+    ...(() => {
+      const ok = (v) => (v && dayjs(v).isValid() ? dayjs(v) : null);
+      const all = (key) => reportTests.map((t) => ok(t[key])).filter(Boolean);
+      const earliest = all("startDate").reduce((a, b) => (!a || b.isBefore(a) ? b : a), null);
+      const latest = all("endDate").reduce((a, b) => (!a || b.isAfter(a) ? b : a), null);
+      // by start date (a row not started yet keeps its place at the end)
+      const byStart = reportTests
+        .map((t, i) => ({ t, i, at: ok(t.startDate) }))
+        .sort((a, b) => (a.at && b.at ? a.at.valueOf() - b.at.valueOf() || a.i - b.i : a.at ? -1 : b.at ? 1 : a.i - b.i))
+        .map((x) => x.t);
+      const vibration = byStart.filter((t) => /vib/i.test(t.testName || ""));
+      const ess = comprehensiveData.isESSReport && vibration.length >= 2;
+      const runs = ess ? vibration : byStart;
+      let from = ok(runs[0]?.startDate) || earliest;
+      let to = ok(runs[runs.length - 1]?.endDate) || latest;
+      if (from && to && to.isBefore(from)) [from, to] = [earliest, latest];
+      return { report_startDate: from ? formatDate(from) : "", report_endDate: to ? formatDate(to) : "" };
+    })(),
+
     // Tests listed in the report's test table (one for a single test, all for ESS)
     reportTests: reportTests.map((t) => ({
       id: t.id || null,

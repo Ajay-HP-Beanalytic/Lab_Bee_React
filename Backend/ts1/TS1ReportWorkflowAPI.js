@@ -1058,6 +1058,96 @@ async function doAction(req) {
   return { stage: spec.to };
 }
 
+// ---- Delete a report (Admin) -----------------------------------------------------------------
+//
+// So a report can be prepared again from the start (e.g. made for one test row, now wanted as one
+// report of several batches). Removes the report's record, its Word drafts, history, issues in
+// preparation, checklist ticks, saved builder text, register rows and its photos / graphs, and
+// clears the report number written on its test rows. Never once a final has been issued
+// (the issued PDF, its QR code and ULR stay on record). The admin types the report number.
+async function deleteReport(req) {
+  const me = await whoIs(req);
+  if (!me.isAdmin) throw fail(403, "Only Admin can delete a report");
+  const id = parseInt(req.params.testDetailId);
+  const w =
+    (await workflowRow(id)) ||
+    (await query("SELECT * FROM ts1_report_workflow WHERE JSON_CONTAINS(test_ids, ?)", [JSON.stringify(id)]))[0];
+  if (!w) throw fail(404, "This test has no report");
+  const issued = await query(
+    "SELECT id FROM ts1_report_issues WHERE workflow_id = ? AND (issued_at IS NOT NULL OR status <> 'preparing') LIMIT 1",
+    [w.id],
+  );
+  if (w.final_issue_id || ["final_issued", "withdrawn"].includes(w.stage) || issued.length)
+    throw fail(409, "A final of this report has been issued: it can't be deleted. Withdraw or reissue it instead.");
+  const expected = String(w.report_number || "").trim() || "DELETE";
+  if (String(req.body?.confirm || "").trim() !== expected)
+    throw fail(400, `Type ${expected} to confirm`);
+
+  const ids = [...new Set([w.test_detail_id, ...testIdsOf(w)].map(Number).filter(Boolean))];
+  const files = [
+    ...(await query("SELECT file_path FROM ts1_report_files WHERE workflow_id = ?", [w.id])).map((r) => r.file_path),
+    ...(await query("SELECT pdf_path, docx_path FROM ts1_report_issues WHERE workflow_id = ?", [w.id])).flatMap((r) => [r.pdf_path, r.docx_path]),
+    ...(await query("SELECT file_path FROM ts1_report_photos WHERE test_detail_id IN (?)", [ids])).map((r) => r.file_path),
+  ].filter(Boolean);
+
+  const conn = await db.promise().getConnection();
+  try {
+    await conn.beginTransaction();
+    const run = (sql, params) => conn.query(sql, params);
+    await run("DELETE FROM ts1_report_events WHERE workflow_id = ?", [w.id]);
+    await run("DELETE FROM ts1_report_files WHERE workflow_id = ?", [w.id]);
+    await run("DELETE FROM ts1_report_issues WHERE workflow_id = ?", [w.id]);
+    await run("DELETE FROM ts1_checklist_ticks WHERE jc_number = ? AND test_detail_id IN (?)", [w.jc_number, ids]);
+    await run("DELETE FROM ts1_report_notices WHERE test_detail_id IN (?)", [ids]);
+    await run("DELETE FROM ts1_report_builder_drafts WHERE test_detail_id IN (?)", [ids]);
+    await run("DELETE FROM ts1_report_register WHERE test_detail_id IN (?)", [ids]);
+    await run("DELETE FROM ts1_report_photos WHERE test_detail_id IN (?)", [ids]);
+    await run("DELETE FROM ts1_report_workflow WHERE id = ?", [w.id]);
+    // the test rows: the report number and the draft status this report wrote
+    const [rows] = await run("SELECT id, reportNumber, reportStatus FROM tests_details WHERE id IN (?)", [ids]);
+    for (const r of rows) {
+      const sets = [];
+      if (w.report_number && String(r.reportNumber || "").trim() === String(w.report_number).trim()) sets.push(["reportNumber", r.reportNumber]);
+      if (r.reportStatus && !/^final/i.test(r.reportStatus)) sets.push(["reportStatus", r.reportStatus]);
+      for (const [field, old] of sets) {
+        await run(`UPDATE tests_details SET ${field} = NULL WHERE id = ?`, [r.id]);
+        await run(
+          `INSERT INTO ts1_job_card_audit_trail (table_name, record_id, jc_number, field_name, action_type, old_value, new_value, changed_by, user_role, user_department)
+           VALUES ('tests_details', ?, ?, ?, 'UPDATE', ?, NULL, ?, ?, ?)`,
+          [r.id, w.jc_number, field, old, me.name, me.access.role, me.access.department],
+        );
+      }
+    }
+    await run(
+      `INSERT INTO ts1_job_card_audit_trail (table_name, record_id, jc_number, field_name, action_type, old_value, new_value, changed_by, user_role, user_department)
+       VALUES ('ts1_report_workflow', ?, ?, 'report', 'DELETE', ?, NULL, ?, ?, ?)`,
+      [
+        w.test_detail_id,
+        w.jc_number,
+        `Report ${w.report_number || "(no number)"} "${w.test_name || ""}" (${STAGES[w.stage] || w.stage}, ${w.draft_version} draft(s), ${files.length} file(s)) deleted`.slice(0, 1000),
+        me.name,
+        me.access.role,
+        me.access.department,
+      ],
+    );
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  // the files go once the records are gone (a file that can't be removed is only left on disk)
+  for (const rel of files) {
+    try {
+      await fs.remove(fullOf(rel));
+    } catch {
+      /* already gone */
+    }
+  }
+  return { deleted: true, reportNumber: w.report_number, tests: ids.length, files: files.length };
+}
+
 // ---- Report files (every version is kept) ------------------------------------------------
 
 const safe = (s) =>
@@ -3089,9 +3179,11 @@ const handle = (fn) => async (req, res) => {
   }
 };
 
+// Report files (Word drafts / finals): a report with hundreds of photos and printouts runs to
+// 100 MB and more (nginx allows 250 MB)
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 80 * 1024 * 1024 },
+  limits: { fileSize: 240 * 1024 * 1024 },
 });
 
 // tablesReady: the caller creates the tables (after ts1_report_register, which they alter)
@@ -3106,6 +3198,7 @@ function ts1ReportWorkflowAPIs(app, { tablesReady = false } = {}) {
 
   app.get("/api/ts1/jc-workflow", handle(jcWorkflow));
   app.post("/api/ts1/reports/:testDetailId/action", handle(doAction));
+  app.post("/api/ts1/reports/:testDetailId/delete", handle(deleteReport));
   app.post(
     "/api/ts1/reports/:testDetailId/files",
     upload.single("file"),

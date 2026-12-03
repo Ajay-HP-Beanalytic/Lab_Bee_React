@@ -39,14 +39,20 @@ const draftWatermark = () => {
   return ImportedXmlComponent.fromXmlString(xml).root[0];
 };
 
-// The header box is as wide as the footer's box (BOX_WIDTHS) and centred like it, so the two line
-// up. Columns: lab logo | TEST REPORT, test code, report no., ULR | NABL + ILAC mark (kept narrow:
+// The header box is a share of the page's text width, so one header fits portrait and landscape
+// pages (wider on landscape). On a portrait page it is as wide as the footer's box (BOX_WIDTHS,
+// 10890 twips) and centred like it, so the two line up: 109% of the 9986 twips of text width.
+// Columns: lab logo | TEST REPORT, test code, report no., ULR | NABL + ILAC mark (kept narrow:
 // the mark is put in at its size by Backend/ts1/reportFinalize.js, NABL_MARK_BOX there).
-const HEADER_WIDTHS = [2900, 5840, 2150];
+// Every section uses the first section's header (MainReportDocument), so the DRAFT watermark is
+// in the file once and Word's Design > Watermark > Remove Watermark takes it off every page.
+const HEADER_PCT = 109;
+const HEADER_COLUMNS_PCT = [26, 54, 20];
+const HEADER_WIDTHS = [2900, 5840, 2150]; // the same columns on a portrait page, in twips (Word's grid)
 
-const headerCell = (children, width, rowSpan) =>
+const headerCell = (children, pct, rowSpan) =>
   new TableCell({
-    width: { size: width, type: WidthType.DXA },
+    width: { size: pct, type: WidthType.PERCENTAGE },
     ...(rowSpan ? { rowSpan } : {}),
     verticalAlign: VerticalAlign.CENTER,
     margins: rowSpan ? { top: 0, bottom: 0, left: 40, right: 40 } : { top: 10, bottom: 10, left: 40, right: 40 },
@@ -68,7 +74,7 @@ const headerLine = (children) => new Paragraph({ alignment: AlignmentType.CENTER
  * @param {boolean} draft
  */
 export const createHeader = (isNABL, beaLogoBase64, testCode = "", testReportNumber = "", ulrNumber = "", draft = false) => {
-  const [left, middle, right] = HEADER_WIDTHS;
+  const [left, middle, right] = HEADER_COLUMNS_PCT;
   const logo = beaLogoBase64
     ? [new ImageRun({ data: beaLogoBase64, transformation: fitInBox(imageSizeOfDataUrl(beaLogoBase64), 180, 85) })]
     : [new TextRun({ text: "" })];
@@ -80,7 +86,7 @@ export const createHeader = (isNABL, beaLogoBase64, testCode = "", testReportNum
   if (isNABL && ulrNumber) reportLines.push(headerLine([run(`ULR NO: ${String(ulrNumber).toUpperCase()}`, "FF0000", true)]));
 
   const table = new Table({
-    width: { size: left + middle + right, type: WidthType.DXA },
+    width: { size: HEADER_PCT, type: WidthType.PERCENTAGE },
     columnWidths: HEADER_WIDTHS,
     alignment: AlignmentType.CENTER,
     rows: [

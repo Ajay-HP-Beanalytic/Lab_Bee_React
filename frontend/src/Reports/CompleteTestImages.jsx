@@ -11,7 +11,7 @@
  */
 
 import { AlignmentType, ImageRun, Paragraph, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } from "docx";
-import { FAMILIES, photoModeOf, samplesOf, testTitle } from "./reportLayouts";
+import { FAMILIES, batchOfGroup, groupTitle, photoModeOf, samplesOf, testTitle } from "./reportLayouts";
 import { createCaptionParagraph, fitInBox } from "./Report_Functions/docxHelpers";
 
 const PHASES = [
@@ -184,12 +184,14 @@ export const testPhotoParts = (comprehensiveData, reportConfig) => {
   const mode = photoModeOf(content);
 
   const perTest = mode === "sample" && FAMILIES[content?.family]?.photoGroups === "test";
+  // a batch report: each batch has its own titles (TEST SETUP PHOTOS / BATCH-01), as in the lab's reports
+  const byBatch = mode === "sample" && samples.some((g) => batchOfGroup(g) != null);
   const free = photos.filter((p) => !(p.group || "").trim());
   const title = photos.length
     ? [
         createCaptionParagraph("APPENDIX-A", { alignment: AlignmentType.RIGHT, size: 24 }),
         // ESS: each stage has its own title, as in the lab's reports
-        ...(perTest && !free.length ? [] : [photosTitle(`${(content?.title || testTitle(comprehensiveData?.currentTest_testName)).toUpperCase()} TEST PHOTOS`.trim())]),
+        ...((perTest || byBatch) && !free.length ? [] : [photosTitle(`${(content?.title || testTitle(comprehensiveData?.currentTest_testName)).toUpperCase()} TEST PHOTOS`.trim())]),
       ]
     : [];
 
@@ -199,11 +201,18 @@ export const testPhotoParts = (comprehensiveData, reportConfig) => {
   let stagesPrinted = 0;
   for (const label of samples) {
     const own = photos.filter((p) => (p.group || "").trim() === label);
-    const heading = perTest ? photosTitle(`${label.toUpperCase()} PHOTOS`, stagesPrinted > 0) : sampleHeading(label);
+    const batch = batchOfGroup(label) != null;
+    const setupOnly = own.every((p) => p.phase === "setup");
+    // a batch (or ESS stage) starts a new page, after the first
+    const heading = batch
+      ? [photosTitle(setupOnly ? "TEST SETUP PHOTOS" : "TEST PHOTOS", stagesPrinted > 0), photosTitle(groupTitle(content, label).toUpperCase())]
+      : perTest
+        ? [photosTitle(`${label.toUpperCase()} PHOTOS`, stagesPrinted > 0)]
+        : [sampleHeading(label)];
     if (own.length) stagesPrinted += 1;
     parts.push({
       group: label,
-      elements: own.length ? [heading, ...byPhase(own, false, perTest && /setup/i.test(label))] : [],
+      elements: own.length ? [...heading, ...byPhase(own, false, (batch && setupOnly) || (perTest && /setup/i.test(label)))] : [],
     });
   }
   return parts;

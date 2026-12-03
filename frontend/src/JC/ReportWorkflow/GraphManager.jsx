@@ -22,7 +22,7 @@ import UploadFileIcon from "@mui/icons-material/UploadFile";
 import { toast } from "react-toastify";
 import { errorText } from "./reportWorkflow";
 import { deletePhoto, listPhotos, photoThumb, prepareGraphFile, reorderPhotos, updatePhoto, uploadPhotos } from "./reportPhotos";
-import { FAMILIES, familyOf, photoModeOf, samplesOf } from "../../Reports/reportLayouts";
+import { FAMILIES, batchGroup, batchOfGroup, dataPageModeOf, familyOf, groupTitle, photoModeOf, reportBatches, samplesOf } from "../../Reports/reportLayouts";
 
 const isImage = (f) => /^image\//.test(f.mime || "");
 const END = "@@end"; // the part of an ESS report after its stages
@@ -68,6 +68,8 @@ function Caption({ value, onSave }) {
  * controller's report) in any mix. Each is printed portrait or landscape, after the photos of a
  * sample / stage or at the end of the report. An ESS report has one section per stage, so the
  * pre-vibration, thermal cycling and post-vibration graphs each have their own place.
+ * A report of test batches with a test data page (thermal) has one section per batch: its graphs
+ * print together with that batch's own data table.
  */
 export default function GraphManager({ testDetailId, content, onChanged }) {
   const [files, setFiles] = useState([]);
@@ -77,8 +79,14 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
   const sampleWise = photoModeOf(content) === "sample";
   const places = sampleWise ? samplesOf(content, photos) : [];
   const byStage = sampleWise && family?.photoGroups === "test";
-  const isThermal = (place) => familyOf("", place) === "thermal";
+  // an ESS batch is a thermal cycling batch
+  const isThermal = (place) => batchOfGroup(place) != null || familyOf("", place) === "thermal";
   const sectionOf = (f) => (places.includes((f.group || "").trim()) ? f.group.trim() : END);
+  const batches = !byStage && family?.dataPage ? reportBatches(content) : [];
+  const batchOf = (f) => {
+    const id = batchOfGroup(f.group);
+    return batches.some((b) => b.testId === id) ? id : null;
+  };
 
   const load = useCallback(() => {
     if (!testDetailId) return;
@@ -182,7 +190,7 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
     </Button>
   );
 
-  const fileList = (list) => (
+  const fileList = (list, { choosePlace = true, chooseBatch = false } = {}) => (
     <Stack spacing={1}>
       {list.map((f, i) => (
         <Paper key={f.id} variant="outlined" sx={{ p: 1.25 }}>
@@ -212,7 +220,24 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
                     Landscape
                   </ToggleButton>
                 </ToggleButtonGroup>
-                {places.length > 0 && (
+                {chooseBatch && (
+                  <TextField
+                    select
+                    size="small"
+                    label="Batch"
+                    value={batchOf(f) || ""}
+                    onChange={(e) => save(f, { group: e.target.value ? batchGroup(e.target.value) : "" })}
+                    sx={{ minWidth: 220 }}
+                  >
+                    {batches.map((b) => (
+                      <MenuItem key={b.testId} value={b.testId}>
+                        {b.label}
+                      </MenuItem>
+                    ))}
+                    <MenuItem value="">Other files (after the batches)</MenuItem>
+                  </TextField>
+                )}
+                {choosePlace && places.length > 0 && (
                   <TextField
                     select
                     size="small"
@@ -224,7 +249,7 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
                     <MenuItem value="">At the end of the report</MenuItem>
                     {places.map((p) => (
                       <MenuItem key={p} value={p}>
-                        After {p}
+                        After {groupTitle(content, p)}
                       </MenuItem>
                     ))}
                   </TextField>
@@ -252,6 +277,55 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
 
   const help = "JPG or PNG images and Word files (.doc or .docx), in any mix. A Word file is copied into the report with its text, tables and pictures.";
 
+  if (batches.length) {
+    const others = files.filter((f) => !batchOf(f));
+    const dataMode = dataPageModeOf(content);
+    return (
+      <Box>
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1 }}>
+          {help} Each batch's graphs print together, in the batch order, after the photos.
+          {dataMode === "each"
+            ? " The test data table of the batch (its own dates, profile and units) prints before its first graph image."
+            : dataMode === "once"
+              ? " The test data table prints once, before the first graph (set in the Content step)."
+              : " No test data table (set in the Content step)."}
+        </Typography>
+        {progress}
+        <Stack spacing={1.5}>
+          {batches.map((b) => {
+            const list = files.filter((f) => batchOf(f) === b.testId);
+            const section = batchGroup(b.testId);
+            return (
+              <Paper key={b.testId} variant="outlined" sx={{ p: 1.5, bgcolor: "#fafbfc" }}>
+                <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1, minWidth: 0 }}>
+                    {b.label}
+                  </Typography>
+                  {addButton(section, "Add files")}
+                </Stack>
+                {list.length ? fileList(list, { choosePlace: false, chooseBatch: true }) : <Typography variant="caption" color="text.secondary">No files yet.</Typography>}
+              </Paper>
+            );
+          })}
+          <Paper variant="outlined" sx={{ p: 1.5 }}>
+            <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                  Other files
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Not of one batch (e.g. a common document), printed after the batches. Pick a file's batch to move it.
+                </Typography>
+              </Box>
+              {addButton(null, "Add files", "outlined")}
+            </Stack>
+            {others.length ? fileList(others, { choosePlace: false, chooseBatch: true }) : <Typography variant="caption" color="text.secondary">None.</Typography>}
+          </Paper>
+        </Stack>
+      </Box>
+    );
+  }
+
   if (byStage) {
     const atEnd = files.filter((f) => sectionOf(f) === END);
     return (
@@ -268,10 +342,10 @@ export default function GraphManager({ testDetailId, content, onChanged }) {
                 <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
                   <Box sx={{ flex: 1, minWidth: 0 }}>
                     <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                      {place.replace(/\s*test setup$/i, "")} graphs
+                      {batchOfGroup(place) != null ? `Thermal cycling ${groupTitle(content, place)}` : place.replace(/\s*test setup$/i, "")} graphs
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      {isThermal(place) ? "The test details page prints before the first graph image." : "All batches and axes of this run, in the order listed."}
+                      {isThermal(place) ? "The test data page prints before the first graph image." : "All batches and axes of this run, in the order listed."}
                     </Typography>
                   </Box>
                   {addButton(place, "Add files")}

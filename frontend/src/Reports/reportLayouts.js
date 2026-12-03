@@ -113,7 +113,56 @@ export const FAMILIES = {
 };
 
 /** How the photos are arranged: "sample" (each sample: before, setup, during, after) or "phase" */
-export const photoModeOf = (content) => content?.photoMode || FAMILIES[content?.family]?.photoMode || "phase";
+export const photoModeOf = (content) =>
+  content?.photoMode || (reportBatches(content).length ? "sample" : FAMILIES[content?.family]?.photoMode || "phase");
+
+/**
+ * Batches: a report of several rows of the same test (one report for test batches), or the
+ * thermal cycling rows of an ESS report. Each batch (a Table 03 row with its job card test row)
+ * is a photo group and a graph group of its own, "@test:<test row id>": in the report its photos
+ * ("TEST SETUP PHOTOS / BATCH-01"), its test data page and its graphs print together.
+ */
+const BATCH_GROUP = "@test:";
+export const batchGroup = (testId) => `${BATCH_GROUP}${testId}`;
+/** The test row id of a batch group, else null */
+export const batchOfGroup = (group) => {
+  const g = String(group || "").trim();
+  return g.startsWith(BATCH_GROUP) ? g.slice(BATCH_GROUP.length) : null;
+};
+/** The batches of a report, in Table 03 order: [{ testId, group, title, label }]; fewer than two -> [] */
+export const reportBatches = (content) => {
+  const ess = content?.family === "ess";
+  const seen = new Set();
+  const rows = (content?.rows || []).filter(
+    (r) => r.testId && (!ess || familyOf("", r.test) === "thermal") && !seen.has(String(r.testId)) && seen.add(String(r.testId))
+  );
+  if (rows.length < 2) return [];
+  return rows.map((r, i) => {
+    const testId = String(r.testId);
+    const no = String(i + 1).padStart(2, "0");
+    const title = String(content?.batchTitles?.[testId] || "").trim() || `BATCH-${no}`;
+    const serial = String(r.eutSerial || "").trim();
+    return { testId, group: batchGroup(testId), title, label: `${title}: ${(r.test || "").trim() || "Test"}${serial ? ` (${serial})` : ""}` };
+  });
+};
+/** How a photo / graph group is shown and printed: a batch by its title, else as it is */
+export const groupTitle = (content, group) => {
+  const id = batchOfGroup(group);
+  if (id == null) return group;
+  return reportBatches(content).find((b) => b.testId === id)?.title || "BATCH";
+};
+
+/**
+ * The test data page (TEST DESCRIPTION + UNITS UNDER TEST) before the graphs:
+ * "each" - before each batch's graphs (once in a report of one test, or ESS), "once" - only before
+ * the first graph, "none" - not printed
+ */
+export const DATA_PAGE_MODES = [
+  ["each", "Before each batch's graphs"],
+  ["once", "Once, before the first graph"],
+  ["none", "Not printed"],
+];
+export const dataPageModeOf = (content) => (DATA_PAGE_MODES.some(([k]) => k === content?.graphDataPage) ? content.graphDataPage : "each");
 
 /** Where a report's photos can go, in print order */
 export const PHOTO_PLACES = [
@@ -128,7 +177,8 @@ export const PHOTO_PLACES = [
 const AXES = ["axis_x", "axis_y", "axis_z"];
 
 // "group" is a sample or an ESS stage; null when all the photos are together
-const isThermalStage = (group) => familyOf("", group || "") === "thermal";
+// (an ESS batch is a thermal cycling batch)
+const isThermalStage = (group) => batchOfGroup(group) != null || familyOf("", group || "") === "thermal";
 const hasAxes = (content, group) => content?.family === "vibration" || (content?.family === "ess" && !isThermalStage(group));
 
 /** The places that can be chosen: vibration has the axes too */
@@ -137,8 +187,9 @@ export const placesOffered = (content, group) => PHOTO_PLACES.filter(([k]) => ha
 /** The places in use: chosen in the builder, else the usual ones (a place with photos always stays) */
 export const placesShown = (content, group, photos = []) => {
   const saved = content?.photoPlaces?.[group ?? "*"];
-  const usual =
-    content?.family === "ess" && group
+  const usual = batchOfGroup(group) != null && (content?.family === "ess" || FAMILIES[content?.family]?.dataPage)
+    ? ["setup"] // a thermal batch: its TEST SETUP PHOTOS
+    : content?.family === "ess" && group
       ? isThermalStage(group)
         ? ["setup"]
         : AXES
@@ -152,21 +203,32 @@ const essStages = (content) => {
   const names = (content?.rows || []).map((r) => (r.test || "").trim());
   const vibration = testTitle(names.find((n) => familyOf("", n) === "vibration")).replace(/^(PRE|POST)[-\s]*/, "") || "RANDOM VIBRATION";
   const thermal = testTitle(names.find((n) => familyOf("", n) === "thermal")) || "THERMAL CYCLING";
-  return [`PRE-${vibration} TEST SETUP`, `${thermal} TEST SETUP`, `POST-${vibration} TEST SETUP`];
+  const batches = reportBatches(content);
+  return [`PRE-${vibration} TEST SETUP`, ...(batches.length ? batches.map((b) => b.group) : [`${thermal} TEST SETUP`]), `POST-${vibration} TEST SETUP`];
 };
 
 /** The samples / batches (or ESS stages) photos start with */
 export const defaultSamples = (content) => {
   if (FAMILIES[content?.family]?.photoGroups === "test") return essStages(content);
+  const batches = reportBatches(content);
+  if (batches.length) return batches.map((b) => b.group);
   const serials = (content?.euts || []).flatMap((e) => String(e.serialNo || "").split(/[,;]/)).map((s) => s.trim()).filter(Boolean);
   return [...new Set(serials)].map((s) => `Sample Serial Number: ${s}`);
 };
 
 /** The samples in print order: the report's list, plus any group a photo already has */
 export const samplesOf = (content, photos = []) => {
-  const base = content?.photoSamples?.length ? content.photoSamples : defaultSamples(content);
+  const saved = content?.photoSamples?.length ? content.photoSamples : defaultSamples(content);
   const extra = photos.filter((p) => p.phase !== "graph").map((p) => (p.group || "").trim()).filter(Boolean);
-  return [...new Set([...base, ...extra])];
+  // every batch has its place (a list saved before the report had batches gets them too); a
+  // batch no longer in Table 03 stays only while it has photos
+  const batches = reportBatches(content).map((b) => b.group);
+  const base = saved.filter((s) => batchOfGroup(s) == null || batches.includes(s) || extra.includes(s));
+  const missing = batches.filter((g) => !base.includes(g));
+  // added before the post-vibration stage of an ESS report, else at the end
+  const at = base.findIndex((s) => /^POST/i.test(s));
+  const list = at >= 0 ? [...base.slice(0, at), ...missing, ...base.slice(at)] : [...base, ...missing];
+  return [...new Set([...list, ...extra])];
 };
 
 /** Table 02 rows as the builder edits them */
@@ -231,8 +293,37 @@ export const table3Of = (t) => {
       .split("\n")
       .filter((l) => l.trim())
       .map(split),
+    serial: t.serial !== false, // the "S. No." first column
   };
 };
+
+/**
+ * The report's own tables after Table 03, each { title, headers: "a | b", rows: "x | y" per line,
+ * serial }: the list typed in the builder, else the family's starting table (Table 04).
+ */
+export const customTablesOf = (content) => (Array.isArray(content?.tables) ? content.tables : content?.table3 ? [content.table3] : []);
+
+/** Table 03's first column: "sno" (1., 2. ...) or "batch" (Batch-01, Batch-02 ...; a batch report) */
+export const firstColumnOf = (content) =>
+  ["sno", "batch"].includes(content?.firstColumn) ? content.firstColumn : content?.family !== "ess" && reportBatches(content).length ? "batch" : "sno";
+
+/**
+ * How many units a serial number text counts: "082 to 088 & 090 to 092" -> 10, "089, 093" -> 2,
+ * "SL-001" -> 1. Ranges are "a to b" / "a - b" of plain numbers (with the same prefix).
+ */
+export const countSerials = (text) =>
+  String(text || "")
+    .split(/,|;|&|\band\b|\n/i)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .reduce((sum, t) => {
+      const m = t.match(/^([^\d]*?)(\d+)\s*(?:to|-|–)\s*([^\d]*?)(\d+)$/i);
+      if (m && (!m[3] || m[3] === m[1])) {
+        const n = Number(m[4]) - Number(m[2]) + 1;
+        if (n >= 1 && n <= 10000) return sum + n;
+      }
+      return sum + 1;
+    }, 0);
 
 /**
  * What the report's text starts with: family, title, Table 03 rows (one per test, editable),
@@ -243,7 +334,11 @@ export const table3Of = (t) => {
  */
 export const defaultContent = (reportTests = [], category = "", eutRows = []) => {
   const first = reportTests[0] || {};
-  const family = familyOf(category || first.testCategory, reportTests.length > 1 ? `${first.testName} ess` : first.testName);
+  // Several test rows: batches of one kind of test keep its layout; different kinds together
+  // (vibration + thermal cycling...) are an ESS report
+  const families = new Set(reportTests.map((t) => familyOf(t.testCategory, t.testName)));
+  const family =
+    reportTests.length > 1 && families.size > 1 ? "ess" : familyOf(category || first.testCategory, first.testName);
   return fill({ family, rows: [] }, family, reportTests, eutRows);
 };
 

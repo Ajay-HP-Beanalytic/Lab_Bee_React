@@ -20,7 +20,7 @@ import {
   pageBreakParagraph,
   tableNumbering,
 } from "./Report_Functions/docxHelpers";
-import { COLUMN_TEXT, FAMILIES, defaultContent, table3Of } from "./reportLayouts";
+import { COLUMN_TEXT, FAMILIES, customTablesOf, defaultContent, firstColumnOf, table3Of } from "./reportLayouts";
 
 // Column widths (percent) for each column kind
 const WIDTH = { eutSerial: 13, test: 17, chamber: 27, profile: 20, medium: 12, duration: 11, observation: 17 };
@@ -47,15 +47,17 @@ export const createTestDetailsInfoTable = (comprehensiveData, reportConfig) => {
   const total = columns.reduce((sum, c) => sum + WIDTH[c], 0);
   const widthOf = (c) => Math.round((WIDTH[c] / total) * 92);
 
+  // the first column: S. No. (1., 2. ...) or the batch (Batch-01, Batch-02 ...)
+  const byBatch = firstColumnOf(content) === "batch";
   const headerRow = new TableRow({
     tableHeader: true,
-    children: [createHeaderCell("S. No.", { width: 8 }), ...columns.map((c) => createHeaderCell(COLUMN_TEXT[c], { width: widthOf(c) }))],
+    children: [createHeaderCell(byBatch ? "Batch’s" : "S. No.", { width: 8 }), ...columns.map((c) => createHeaderCell(COLUMN_TEXT[c], { width: widthOf(c) }))],
   });
   const dataRows = (content.rows || []).map(
     (row, index) =>
       new TableRow({
         children: [
-          createCenteredDataCell(`${index + 1}.`, { width: 8 }),
+          createCenteredDataCell(byBatch ? `Batch-${String(index + 1).padStart(2, "0")}` : `${index + 1}.`, { width: 8 }),
           ...columns.map((c) =>
             c === "observation"
               ? createRichCell(row[c] || "", { width: widthOf(c) }) // bold / italic / underline / lists as typed
@@ -70,24 +72,24 @@ export const createTestDetailsInfoTable = (comprehensiveData, reportConfig) => {
     .map((t) => t.trim())
     .filter(Boolean);
 
-  // Table 04 (salt fog: observation per item; ESS: batches...), when it has rows
-  const t3 = table3Of(content.table3);
-  const table3 = [];
+  // The report's own tables (Table 04, 05 ...; salt fog: observation per item), those with rows
   const mainTitle = tableNo("EUT/DUT numbers and respective details for test conducted");
-  if (t3) {
+  const table3 = [];
+  for (const t3 of customTablesOf(content).map(table3Of).filter(Boolean)) {
     const n = Math.max(t3.headers.length, ...t3.rows.map((r) => r.length));
-    const w = Math.floor(92 / n);
+    const w = Math.floor((t3.serial ? 92 : 100) / n);
+    const no = (k) => (t3.serial ? [k === null ? createHeaderCell("S. No.", { width: 8 }) : createCenteredDataCell(`${k + 1}.`, { width: 8 })] : []);
     table3.push(
       createTableHeadingParagraph(tableNo(t3.title)),
       createDataTable([
         new TableRow({
           tableHeader: true,
-          children: [createHeaderCell("S. No.", { width: 8 }), ...Array.from({ length: n }, (_, i) => createHeaderCell(t3.headers[i] || "", { width: w }))],
+          children: [...no(null), ...Array.from({ length: n }, (_, i) => createHeaderCell(t3.headers[i] || "", { width: w }))],
         }),
         ...t3.rows.map(
           (r, k) =>
             new TableRow({
-              children: [createCenteredDataCell(`${k + 1}.`, { width: 8 }), ...Array.from({ length: n }, (_, i) => createBoldMarkedCell(r[i] || "", { width: w }))],
+              children: [...no(k), ...Array.from({ length: n }, (_, i) => createBoldMarkedCell(r[i] || "", { width: w }))],
             })
         ),
       ])

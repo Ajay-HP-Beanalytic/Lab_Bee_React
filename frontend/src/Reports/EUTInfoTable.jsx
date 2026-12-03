@@ -91,6 +91,29 @@ const nameAndDetails = (chamber) => {
 // "Make: X" typed or saved earlier prints as "MAKE: X"
 export const printedLine = (line) => line.replace(/^\s*(make|model)\s*:/i, (m, word) => `${word.toUpperCase()}:`);
 
+// A chamber's lines always print in this order: MAKE, MODEL, SL No, Calibration done on,
+// Calibration due on (however they were typed or saved); other lines follow as they are
+const CHAMBER_LINE_ORDER = [
+  [/^\s*make\b/i, "MAKE"],
+  [/^\s*model\b/i, "MODEL"],
+  [/^\s*(sl\.?|serial|s\/n)\s*(no\.?|number)?\s*[:.-]/i, "SL No"],
+  [/^\s*cal(ibration|\.)?\s*(done|date|on\b)/i, "Calibration done on"],
+  [/^\s*cal(ibration|\.)?\s*due/i, "Calibration due on"],
+];
+export const orderedChamberLines = (details) => {
+  const lines = String(details || "").split("\n").filter((l) => l.trim());
+  const rank = (line) => {
+    const i = CHAMBER_LINE_ORDER.findIndex(([re]) => re.test(line));
+    return i < 0 ? CHAMBER_LINE_ORDER.length : i;
+  };
+  // stable: lines of the same kind (and other lines) keep their order
+  return lines
+    .map((line, i) => ({ line, i, r: rank(line) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.line)
+    .join("\n");
+};
+
 const blockLine = (text, underline) =>
   new Paragraph({ children: [new TextRun({ text, bold: true, size: 22, font: "Calibri", color: "000000", ...(underline ? { underline: {} } : {}) })] });
 const linesOf = (text) => String(text || "").split("\n").filter((line) => line.trim());
@@ -108,7 +131,7 @@ export const createChamberSection = (comprehensiveData, reportConfig) => {
   const chambers = (reportConfig?.chambers || [])
     .map(nameAndDetails)
     .filter((c) => (c.name + c.details).trim())
-    .map((c) => ({ title: c.name, lines: c.details }));
+    .map((c) => ({ title: c.name, lines: orderedChamberLines(c.details) }));
   const content = reportConfig?.content;
   const specs = FAMILIES[content?.family]?.specs
     ? (content.rows || [])
@@ -129,6 +152,7 @@ export const createChamberSection = (comprehensiveData, reportConfig) => {
   }
   return [
     createCaptionParagraph("It is certified that the following tests were carried out in our test facility in following chamber/ Machine:", {
+      size: 20, // 10 pt, as in the lab's reports
       before: 360,
       after: 120,
     }),

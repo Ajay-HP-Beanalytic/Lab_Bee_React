@@ -134,13 +134,14 @@ export const createGeneralInfoTable = (comprehensiveData, reportConfig) => {
       "Lab Environmental Conditions",
       [
         line(text("Temperature: ____, Humidity: ____,")),
-        line(text("Atmospheric Pressure: 90.81kPa")),
+        line(text("Atmospheric Pressure: 91.32kPa")),
       ],
     ],
-    [
-      "Total No. Of Samples",
-      [line(text(`${String(eutCount).padStart(2, "0")} Numbers`))],
-    ],
+    ["Project Name", [line(text(d.projectName || "N/A"))]],
+    // [
+    //   "Total No. Of Samples",
+    //   [line(text(`${String(eutCount).padStart(2, "0")} Numbers`))],
+    // ],
     [
       "Condition of samples on receipt",
       [line(text(d.sampleCondition || "N/A"))],
@@ -163,8 +164,9 @@ export const createGeneralInfoTable = (comprehensiveData, reportConfig) => {
         ),
         cell(
           [
-            labelled("Test Start Date: ", dateRuns(d.currentTest_startDate)),
-            labelled("Test End Date: ", dateRuns(d.currentTest_endDate)),
+            // several test rows (batches, ESS): first start to last end
+            labelled("Test Start Date: ", dateRuns(d.report_startDate || d.currentTest_startDate)),
+            labelled("Test End Date: ", dateRuns(d.report_endDate || d.currentTest_endDate)),
           ],
           WIDTH.value,
         ),

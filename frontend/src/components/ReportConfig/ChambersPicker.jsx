@@ -17,7 +17,7 @@ import {
   Delete as DeleteIcon,
   Restore as RestoreIcon,
 } from "@mui/icons-material";
-import { printedLine } from "../../Reports/EUTInfoTable";
+import { orderedChamberLines, printedLine } from "../../Reports/EUTInfoTable";
 
 // One chamber in the report: the name, its details (make, model, serial no., calibration, one
 // line each) and the short text for the "Chamber/Make/Equipment SL no." column of the test table.
@@ -210,7 +210,7 @@ export default function ChambersPicker({ chambers, setChambers, options = [], fr
                     {c.name}
                   </Box>
                   {c.name && c.details ? "\n" : ""}
-                  {String(c.details || "").split("\n").map(printedLine).join("\n")}
+                  {orderedChamberLines(c.details).split("\n").map(printedLine).join("\n")}
                 </Box>
               ))}
           </Box>

@@ -2,7 +2,8 @@ import { AlignmentType, Paragraph, TextRun } from "docx";
 import { createCaptionParagraph } from "./Report_Functions/docxHelpers";
 import { disclaimerPoints, reportDisclaimerNoteText } from "./reportConstants";
 
-const run = (text, opts = {}) => new TextRun({ text, size: 21, font: "Calibri", color: "000000", ...opts });
+// 11 pt; the "Disclaimer" heading 12 pt, as in the lab's reports
+const run = (text, opts = {}) => new TextRun({ text, size: 22, font: "Calibri", color: "000000", ...opts });
 
 /** Disclaimer (5 points + the reproduction note) and the end-of-report line */
 export const endOfTheReportLine = () => [
@@ -10,7 +11,7 @@ export const endOfTheReportLine = () => [
     alignment: AlignmentType.LEFT,
     keepNext: true,
     spacing: { before: 400, after: 100 },
-    children: [run("Disclaimer", { bold: true, underline: {} })],
+    children: [run("Disclaimer", { bold: true, underline: {}, size: 24 })],
   }),
   ...disclaimerPoints.map(
     (point) =>

@@ -59,6 +59,30 @@ function contentOf(c) {
     graphNote: clip(c.graphNote, 1000),
     photoMode: c.photoMode === "phase" ? "phase" : c.photoMode === "sample" ? "sample" : undefined,
     photoSamples: Array.isArray(c.photoSamples) ? c.photoSamples.slice(0, 100).map((x) => clip(x, 255)) : undefined,
+    // the report's own tables after Table 03, Table 03's first column, batch headings, data pages
+    tables: Array.isArray(c.tables)
+      ? c.tables.slice(0, 20).map((t) => ({
+          title: clip(t?.title, 300),
+          headers: clip(t?.headers, 1000),
+          rows: clip(t?.rows, 20000),
+          serial: t?.serial !== false,
+        }))
+      : undefined,
+    firstColumn: ["sno", "batch"].includes(c.firstColumn) ? c.firstColumn : undefined,
+    batchTitles:
+      c.batchTitles && typeof c.batchTitles === "object"
+        ? Object.fromEntries(Object.entries(c.batchTitles).slice(0, 100).map(([k, v]) => [clip(k, 20), clip(v, 100)]))
+        : undefined,
+    graphDataPage: ["each", "once", "none"].includes(c.graphDataPage) ? c.graphDataPage : undefined,
+    // the photo places chosen per sample / batch
+    photoPlaces:
+      c.photoPlaces && typeof c.photoPlaces === "object"
+        ? Object.fromEntries(
+            Object.entries(c.photoPlaces)
+              .slice(0, 100)
+              .map(([k, v]) => [clip(k, 255), Array.isArray(v) ? v.slice(0, 10).map((x) => clip(x, 20)) : []])
+          )
+        : undefined,
     euts: Array.isArray(c.euts)
       ? c.euts.slice(0, 100).map((e) => ({
           nomenclature: clip(e?.nomenclature, 500),
@@ -68,7 +92,7 @@ function contentOf(c) {
           serialNo: clip(e?.serialNo, 500),
         }))
       : undefined,
-    rows: c.rows.slice(0, 30).map((r) => ({
+    rows: c.rows.slice(0, 100).map((r) => ({ // batch reports can have many rows
       testId: parseInt(r?.testId) || null,
       eutSerial: clip(r?.eutSerial, 500),
       test: clip(r?.test, 300),
@@ -322,6 +346,26 @@ const handle = (fn) => async (req, res) => {
   }
 };
 
+// Names and designations on a draft's first page, from Reports > Settings > Signatories:
+// Prepared / Reviewed By the test row's person when they are on the list, else the slot's
+// default signatory (the first in list order, as the final issue picks it); Authorized: the
+// default. The final puts the people picked at issue (with their signatures) in their place.
+async function draftSigners(row) {
+  const people = await query(
+    "SELECT name, designation, default_slot FROM ts1_report_signatories WHERE is_active = 1 ORDER BY sort_order, id",
+  ).catch(() => []);
+  const key = (v) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const pick = (slot, fromRow) => {
+    const p = (fromRow && people.find((x) => key(x.name) === key(fromRow))) || people.find((x) => x.default_slot === slot);
+    return p ? { name: p.name, designation: p.designation || "" } : { name: "", designation: "" };
+  };
+  return {
+    prepared: pick("prepared", row.preparedBy),
+    reviewed: pick("reviewed", row.testReviewedBy),
+    authorized: pick("authorized", null),
+  };
+}
+
 function ts1ReportAPIs(app) {
   ensureReportTables()
     .then(() => require("./TS1ReportWorkflowAPI").ensureWorkflowTables())
@@ -394,6 +438,7 @@ function ts1ReportAPIs(app) {
       testCodeOptions: await testCodeOptions(types),
       missing,
       docControl: (await require("./TS1ReportWorkflowAPI").getSettings()).docControl,
+      signers: await draftSigners(row),
       saved: await savedProgress(row.id),
     };
   }));
@@ -445,12 +490,14 @@ function ts1ReportAPIs(app) {
     // A draft without its report number (or a NABL one without its ULR) is not recorded
     await require("./TS1ReportWorkflowAPI").requireDraftNumbers(id, { reportNumber, reportType, ulrNumber: b.ulrNumber, strict: true });
 
-    // The same report number on another test is almost always a typing slip
+    // The same report number on another test is almost always a typing slip (the report's own
+    // test rows share it)
+    const ownRows = [...new Set([id, ...(Array.isArray(b.testIds) ? b.testIds.map(Number).filter(Boolean) : [])])];
     const clash = reportNumber
       ? await query(
-          `SELECT jc_number, testName FROM tests_details WHERE reportNumber = ? AND id <> ?
+          `SELECT jc_number, testName FROM tests_details WHERE reportNumber = ? AND id NOT IN (?)
            UNION SELECT jc_number, test_name FROM ts1_report_register WHERE report_number = ? AND test_detail_id <> ? LIMIT 1`,
-          [reportNumber, id, reportNumber, id],
+          [reportNumber, ownRows, reportNumber, id],
         )
       : [];
 
@@ -463,20 +510,28 @@ function ts1ReportAPIs(app) {
         String(b.testCode || "").trim() || null, issueDate, JSON.stringify(chambers), v, access.user.name, contentOf(b.content)],
     );
 
+    // The report's test rows (several for ESS / batches): each gets the report number (and who
+    // prepared it, when empty), so every row of a batch report shows it
+    const testIds = Array.isArray(b.testIds) ? b.testIds.map(Number).filter(Boolean) : [];
     const sets = [];
-    if (reportNumber && reportNumber !== (row.reportNumber || "")) sets.push(["reportNumber", row.reportNumber, reportNumber]);
-    if (!row.preparedBy) sets.push(["preparedBy", row.preparedBy, access.user.name]);
-    for (const [field, from, to] of sets) {
-      await query(`UPDATE tests_details SET ${field} = ? WHERE id = ?`, [to, id]);
-      await query(
-        `INSERT INTO ts1_job_card_audit_trail (table_name, record_id, jc_number, field_name, action_type, old_value, new_value, changed_by, user_role, user_department)
-         VALUES ('tests_details', ?, ?, ?, 'UPDATE', ?, ?, ?, ?, ?)`,
-        [id, row.jc_number, field, from || null, to, access.user.name, access.role, access.department],
-      );
+    for (const tid of [...new Set([id, ...testIds])]) {
+      const [t] = tid === id ? [row] : await query("SELECT id, jc_number, reportNumber, preparedBy FROM tests_details WHERE id = ? AND jc_number = ?", [tid, row.jc_number]);
+      if (!t) continue;
+      const mine = [];
+      if (reportNumber && reportNumber !== (t.reportNumber || "")) mine.push(["reportNumber", t.reportNumber, reportNumber]);
+      if (!t.preparedBy) mine.push(["preparedBy", t.preparedBy, access.user.name]);
+      for (const [field, from, to] of mine) {
+        await query(`UPDATE tests_details SET ${field} = ? WHERE id = ?`, [to, tid]);
+        await query(
+          `INSERT INTO ts1_job_card_audit_trail (table_name, record_id, jc_number, field_name, action_type, old_value, new_value, changed_by, user_role, user_department)
+           VALUES ('tests_details', ?, ?, ?, 'UPDATE', ?, ?, ?, ?, ?)`,
+          [tid, row.jc_number, field, from || null, to, access.user.name, access.role, access.department],
+        );
+        if (tid === id) sets.push([field, from, to]);
+      }
     }
 
     // The report's place in the workflow (first draft -> "Prepared"; after a return -> back to "Prepared")
-    const testIds = Array.isArray(b.testIds) ? b.testIds.map(Number).filter(Boolean) : [];
     const flow = await require("./TS1ReportWorkflowAPI").noteDraft(req, {
       testDetailId: id, jcNumber: row.jc_number, testName: String(b.testName || row.testName || "").slice(0, 1000),
       testIds, reportNumber: reportNumber || null, reportType,
