@@ -139,19 +139,23 @@ export const GenerateReportDocument = async (comprehensiveData, reportConfig = {
         default: {
           // Calibri, as in the lab's reports
           document: { run: { font: "Calibri", size: 22 } },
-          heading2: { run: { font: "Calibri", size: 24, bold: true, color: "000000" } },
+          // table titles ("Table 01: ..."): 11 pt bold, as in the lab's reports
+          heading2: { run: { font: "Calibri", size: 22, bold: true, color: "000000" } },
         },
       },
-      sections: flow.map(({ landscape, children }) => ({
+      sections: flow.map(({ landscape, children }, i) => ({
         properties: {
           page: {
             margin: pageMargins,
             ...(landscape ? { size: { orientation: "landscape" } } : {}),
           },
         },
-        headers: {
-          default: createHeader(isNABL, beaLogoBase64, config.testCode, config.testReportNumber, config.ulrNumber, isDraft),
-        },
+        // One header for the whole report: the other sections use the first one (linked to
+        // previous in Word). Its width follows the page, so landscape pages get a wider header,
+        // and the DRAFT watermark is in one place (Word's Remove Watermark clears every page).
+        ...(i === 0
+          ? { headers: { default: createHeader(isNABL, beaLogoBase64, config.testCode, config.testReportNumber, config.ulrNumber, isDraft) } }
+          : {}),
         footers: { default: createFooter(config.docControl) },
         children,
       })),

@@ -1,234 +1,142 @@
 /**
- * Creates a Table which displays before the graph images for thermal tests such as (Thermal cycling,
- * Thermal Shock, Humidity, Burn-In, High Temp, Low Temp and other thermal category tests)
+ * The test data page printed before the graph images of thermal tests (Thermal cycling, Thermal
+ * Shock, Humidity, Burn-In, High Temp, Low Temp...), one per batch in a batch report, as in the
+ * lab's reports:
  *
- * @param {Object} comprehensiveData - Complete jobcard data
- * @returns {Array} Array of paragraphs and tables
+ *   TEST REPORT
+ *   [ TEST DESCRIPTION ]        (yellow bar)
+ *   TEST TYPE        | High Temperature (Burn-In) Test
+ *   TEST START DATE  | 03-11-2026 | TEST END DATE | 05-11-2026
+ *   TEST START TIME  | 01:00 PM   | TEST END TIME | 01:25 PM
+ *   TEST SEVERITY    | Temp: +57°C, Duration: 48 hrs ...
+ *   [ UNITS UNDER TEST ]        (yellow bar)
+ *   S. No. | Nomenclature | Qty | PART NUMBER | Serial NUMBER
+ *
+ * Calibri 11 pt (the units' column headings 10.5 pt bold).
  */
 
-import {
-  BorderStyle,
-  Paragraph,
-  Table,
-  TableCell,
-  TableRow,
-  TextRun,
-  WidthType,
-  AlignmentType,
-  VerticalAlign,
-  ShadingType,
-} from "docx";
+import { AlignmentType, BorderStyle, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } from "docx";
 import dayjs from "dayjs";
 
-/**
- * Create a yellow box paragraph for section titles
- */
-const createYellowBoxTitle = (text) => {
-  return new Paragraph({
-    alignment: AlignmentType.CENTER,
-    shading: {
-      fill: "ffc000", // Yellow color
-      type: ShadingType.CLEAR,
-    },
-    spacing: {
-      before: 300,
-      after: 100,
-    },
-    children: [
-      new TextRun({
-        text: text,
-        bold: true,
-        size: 22,
-        font: "Calibri",
-        color: "000000",
-      }),
-    ],
-  });
-};
+const SIZE = 22; // 11 pt
+const LINE = { style: BorderStyle.SINGLE, size: 4, color: "000000" };
+const BORDERS = { top: LINE, bottom: LINE, left: LINE, right: LINE, insideHorizontal: LINE, insideVertical: LINE };
+const MARGINS = { top: 40, bottom: 40, left: 100, right: 100 };
 
-/**
- * Create a table cell with bold text for table headers (no yellow background)
- */
-const createTableHeaderCell = (text, width, colSpan = 1) => {
-  return new TableCell({
+// Text width of an A4 page with the report's 960 twip side margins
+const TEXT_WIDTH = { portrait: 11906 - 2 * 960, landscape: 16838 - 2 * 960 };
+// The tables' column grid in twips, from the column percentages. Without it docx writes a grid of
+// 100 twip columns and Word (or the PDF conversion) has to guess the widths: the columns sometimes
+// came out squeezed or uneven.
+const grid = (percents, landscape) =>
+  percents.map((p) => Math.round(((landscape ? TEXT_WIDTH.landscape : TEXT_WIDTH.portrait) * p) / 100));
+
+// Column widths (percent) of the lab's reports
+const DESCRIPTION = [21, 22, 19, 38];
+const UNITS = [10, 29, 11, 27, 23];
+
+const run = (text, opts = {}) => new TextRun({ text: text ?? "", size: SIZE, font: "Calibri", color: "000000", ...opts });
+
+const cell = (text, width, { bold = false, size = SIZE, colSpan = 1, align = AlignmentType.LEFT } = {}) =>
+  new TableCell({
     width: { size: width, type: WidthType.PERCENTAGE },
     columnSpan: colSpan,
     verticalAlign: VerticalAlign.CENTER,
-    margins: {
-      top: 100,
-      bottom: 100,
-      left: 100,
-      right: 100,
-    },
-    children: [
-      new Paragraph({
-        children: [
-          new TextRun({
-            text: text,
-            bold: true,
-            size: 20,
-            font: "Calibri",
-            color: "000000",
-          }),
-        ],
-        alignment: AlignmentType.LEFT,
-      }),
-    ],
+    margins: MARGINS,
+    // one paragraph per line (e.g. a profile typed on several lines)
+    children: String(text || "N/A")
+      .split("\n")
+      .map((line) => new Paragraph({ alignment: align, children: [run(line, { bold, size })] })),
   });
-};
 
-/**
- * Create a data cell with normal text
- */
-const createTableDataCell = (text, width, colSpan = 1) => {
-  return new TableCell({
-    width: { size: width, type: WidthType.PERCENTAGE },
-    columnSpan: colSpan,
-    verticalAlign: VerticalAlign.CENTER,
-    margins: {
-      top: 100,
-      bottom: 100,
-      left: 100,
-      right: 100,
-    },
-    children: [
-      new Paragraph({
-        children: [
-          new TextRun({
-            text: text || "N/A",
-            bold: false,
-            size: 20,
-            font: "Calibri",
-            color: "000000",
-          }),
-        ],
-        alignment: AlignmentType.LEFT,
-      }),
-    ],
-  });
-};
+const table = (rows, percents, landscape) =>
+  new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: grid(percents, landscape), borders: BORDERS, rows });
 
-/**
- * Format date to DD-MM-YYYY
- */
-const formatDate = (dateValue) => {
-  if (!dateValue) return "N/A";
-  const date = dayjs(dateValue);
-  return date.isValid() ? date.format("DD-MM-YYYY") : "N/A";
-};
-
-/**
- * Format time to HH:mm A
- */
-const formatTime = (dateValue) => {
-  if (!dateValue) return "N/A";
-  const date = dayjs(dateValue);
-  return date.isValid() ? date.format("HH:mm") : "N/A";
-};
-
-export const createTestGraphTable = (comprehensiveData) => {
-  const currentTest = comprehensiveData.currentTestRow || {};
-
-  // Table 1: TEST DESCRIPTION
-  const testDescriptionTable = new Table({
+// TEST DESCRIPTION / UNITS UNDER TEST: a yellow bar the width of the tables
+const yellowBar = (text, landscape) =>
+  new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
-    borders: {
-      top: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      left: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      right: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      insideVertical: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-    },
+    columnWidths: grid([100], landscape),
+    borders: BORDERS,
     rows: [
-      // Row 1: TEST TYPE
       new TableRow({
+        cantSplit: true,
         children: [
-          createTableHeaderCell("TEST TYPE", 25),
-          createTableDataCell(currentTest.testName || "N/A", 75, 3),
-        ],
-      }),
-      // Row 2: TEST START DATE and TEST END DATE
-      new TableRow({
-        children: [
-          createTableHeaderCell("TEST START DATE", 25),
-          createTableDataCell(formatDate(currentTest.startDate), 25),
-          createTableHeaderCell("TEST END DATE", 25),
-          createTableDataCell(formatDate(currentTest.endDate), 25),
-        ],
-      }),
-      // Row 3: TEST START TIME and TEST END TIME
-      new TableRow({
-        children: [
-          createTableHeaderCell("TEST START TIME", 25),
-          createTableDataCell(formatTime(currentTest.startDate), 25),
-          createTableHeaderCell("TEST END TIME", 25),
-          createTableDataCell(formatTime(currentTest.endDate), 25),
-        ],
-      }),
-      // Row 4: TEST SEVERITY
-      new TableRow({
-        children: [
-          createTableHeaderCell("TEST SEVERITY/PROFILE", 25),
-          createTableDataCell(currentTest.testProfile || "N/A", 75, 3),
+          new TableCell({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            shading: { fill: "FFC000", type: ShadingType.CLEAR, color: "auto" },
+            margins: MARGINS,
+            children: [new Paragraph({ alignment: AlignmentType.CENTER, keepNext: true, children: [run(text, { bold: true })] })],
+          }),
         ],
       }),
     ],
   });
 
-  // Table 2: UNITS UNDER TEST
-  const currentTestEutRows = comprehensiveData.currentTestEutRows || [];
+const formatDate = (v) => (v && dayjs(v).isValid() ? dayjs(v).format("DD-MM-YYYY") : "N/A");
+// 12-hour time with AM / PM, as in the lab's reports
+const formatTime = (v) => (v && dayjs(v).isValid() ? dayjs(v).format("hh:mm A") : "N/A");
 
-  // Create header row for UNITS UNDER TEST table
-  const eutHeaderRow = new TableRow({
-    children: [
-      createTableHeaderCell("SL.NO.", 10),
-      createTableHeaderCell("NOMENCLATURE", 30),
-      createTableHeaderCell("QTY", 15),
-      createTableHeaderCell("PART NUMBER", 20),
-      createTableHeaderCell("SERIAL NUMBER", 25),
+/**
+ * @param {Object} comprehensiveData - currentTestRow: the test (row) of this data page;
+ *   currentTestEutRows: its units under test
+ * @param {{ landscape?: boolean }} [options] - the page it is printed on
+ */
+export const createTestGraphTable = (comprehensiveData, { landscape = false } = {}) => {
+  const t = comprehensiveData.currentTestRow || {};
+  const [a, b, c, d] = DESCRIPTION;
+
+  const description = table(
+    [
+      new TableRow({ cantSplit: true, children: [cell("TEST TYPE", a), cell(t.testName, b + c + d, { colSpan: 3 })] }),
+      new TableRow({
+        cantSplit: true,
+        children: [cell("TEST START DATE", a), cell(formatDate(t.startDate), b), cell("TEST END DATE", c), cell(formatDate(t.endDate), d)],
+      }),
+      new TableRow({
+        cantSplit: true,
+        children: [cell("TEST START TIME", a), cell(formatTime(t.startDate), b), cell("TEST END TIME", c), cell(formatTime(t.endDate), d)],
+      }),
+      new TableRow({ cantSplit: true, children: [cell("TEST SEVERITY", a), cell(t.testProfile, b + c + d, { colSpan: 3 })] }),
     ],
-  });
+    DESCRIPTION,
+    landscape
+  );
 
-  // Create data rows for UNITS UNDER TEST table
-  const eutDataRows = currentTestEutRows.map((eutRow, index) => {
-    return new TableRow({
-      children: [
-        createTableDataCell((index + 1).toString(), 10),
-        createTableDataCell(eutRow.nomenclature || "N/A", 30),
-        createTableDataCell(eutRow.qty?.toString() || "N/A", 15),
-        createTableDataCell(eutRow.partNo || "N/A", 20),
-        createTableDataCell(eutRow.serialNo || "N/A", 25),
-      ],
-    });
-  });
-
-  const unitsUnderTestTable = new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
-    borders: {
-      top: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      left: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      right: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-      insideVertical: { style: BorderStyle.SINGLE, size: 1, color: "000000" },
-    },
-    rows: [eutHeaderRow, ...eutDataRows],
-  });
+  const units = comprehensiveData.currentTestEutRows || [];
+  const head = { bold: true, size: 21 };
+  const unitsTable = table(
+    [
+      new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: ["S. No.", "Nomenclature", "Qty", "PART NUMBER", "Serial NUMBER"].map((h, i) => cell(h, UNITS[i], head)),
+      }),
+      ...units.map(
+        (u, i) =>
+          new TableRow({
+            cantSplit: true,
+            children: [
+              cell(`${i + 1}.`, UNITS[0]),
+              cell(u.nomenclature, UNITS[1]),
+              cell(String(u.qty ?? "").trim() ? String(u.qty).padStart(2, "0") : "N/A", UNITS[2]),
+              cell(u.partNo, UNITS[3]),
+              cell(u.serialNo, UNITS[4]),
+            ],
+          })
+      ),
+    ],
+    UNITS,
+    landscape
+  );
 
   return [
-    // Yellow box title for TEST DESCRIPTION section
-    createYellowBoxTitle("TEST DESCRIPTION"),
-    testDescriptionTable,
-
-    // Spacing between tables
-    new Paragraph({ text: "" }),
-
-    // Yellow box title for UNITS UNDER TEST section
-    createYellowBoxTitle("UNITS UNDER TEST"),
-    unitsUnderTestTable,
-
-    // Spacing after tables
-    new Paragraph({ text: "" }),
+    new Paragraph({ alignment: AlignmentType.CENTER, keepNext: true, spacing: { after: 160 }, children: [run("TEST REPORT", { bold: true, size: 32 })] }),
+    yellowBar("TEST DESCRIPTION", landscape),
+    description,
+    new Paragraph({ keepNext: true, children: [] }),
+    yellowBar("UNITS UNDER TEST", landscape),
+    unitsTable,
+    new Paragraph({ children: [] }),
   ];
 };

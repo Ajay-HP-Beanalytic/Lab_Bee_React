@@ -22,6 +22,7 @@ import {
   Box,
   Tooltip,
   Checkbox,
+  FormControlLabel,
   CircularProgress,
   Chip,
   Stack,
@@ -29,11 +30,10 @@ import {
   DialogContent,
   DialogActions,
   TextField,
+  Alert,
 } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
-import SouthEastIcon from "@mui/icons-material/SouthEast";
-import NorthEastIcon from "@mui/icons-material/NorthEast";
-import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
+import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import AssignmentIcon from "@mui/icons-material/Assignment";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import DownloadIcon from "@mui/icons-material/Download";
@@ -484,12 +484,14 @@ export default function JCPreview({
               testIds: (pendingReportData.reportTests || [])
                 .map((t) => t.id)
                 .filter(Boolean),
-              testName: pendingReportData.isESSTest
-                ? `ESS: ${(pendingReportData.reportTests || []).map((t) => t.testName).join(", ")}`.slice(
-                    0,
-                    1000,
-                  )
-                : pendingReportData.currentTestRow?.testName || "",
+              testName: (() => {
+                const tests = pendingReportData.reportTests || [];
+                const names = [...new Set(tests.map((t) => t.testName).filter(Boolean))].join(", ");
+                if (pendingReportData.isESSTest) return `ESS: ${tests.map((t) => t.testName).join(", ")}`.slice(0, 1000);
+                // batches of a test in one report
+                if (tests.length > 1) return `${names} (${tests.length} test rows)`.slice(0, 1000);
+                return pendingReportData.currentTestRow?.testName || "";
+              })(),
             },
           )
           // ...and keep the Word file itself as a version of the report
@@ -650,9 +652,7 @@ export default function JCPreview({
     const chosen = Array.isArray(indices) ? indices : selectedESSTests;
     // Validation: At least one ESS test must be selected
     if (chosen.length === 0) {
-      toast.warning(
-        "Please select at least one ESS test to generate the report.",
-      );
+      toast.warning("Tick the tests to put in one report first.");
       return;
     }
 
@@ -661,7 +661,9 @@ export default function JCPreview({
       .sort((a, b) => a - b)
       .map((index) => testDetailsRows[index]);
 
-    // Create comprehensive ESS report data
+    // One report for several test rows: an ESS test, or batches of a test the customer
+    // wants in a single report (any test)
+    const allEss = essTestRows.every((r) => r?.testCategory === "ESS");
     const comprehensiveReportData = {
       ...jobcardFields(),
 
@@ -670,8 +672,8 @@ export default function JCPreview({
       testRows: testRows || [],
       testDetailsRows: testDetailsRows || [],
 
-      // ESS Specific Data
-      isESSReport: true,
+      // the rows of this report
+      isESSReport: allEss,
       essTestRows: essTestRows, // Array of all selected ESS tests
       currentTestRow: essTestRows[0], // Primary test for header info
       currentTestRowIndex: [...chosen].sort((a, b) => a - b)[0],
@@ -685,6 +687,157 @@ export default function JCPreview({
     await loadReportPrefill(essTestRows[0], essTestRows.slice(1));
     setPendingReportData(formattedReportData);
     setConfigDialogOpen(true);
+  };
+
+  // ---- The Report column ----
+  // A row with a report (alone or with other rows): open it; else Report (this row alone) and a
+  // tick box to put several rows (batches, ESS) in one report, made from the bar above the table.
+  const madeReportOf = (row) => (workflow ? reportForRow(workflow.reports || [], row.id) : null);
+  const rowNoOf = (id) => (testDetailsRows || []).findIndex((r) => r.id === id) + 1;
+  const [clearedNumbers, setClearedNumbers] = useState({}); // rows whose report was deleted here
+  const reportNumberOf = (row) => madeReportOf(row)?.reportNumber || (clearedNumbers[row.id] ? "" : row.reportNumber);
+
+  // ticked rows that got a report meanwhile are no longer ticked
+  useEffect(() => {
+    if (!workflow) return;
+    setSelectedESSTests((list) => list.filter((i) => testDetailsRows?.[i] && !reportForRow(workflow.reports || [], testDetailsRows[i].id)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflow]);
+
+  const combineBar = () => {
+    const ticked = [...selectedESSTests].sort((x, y) => x - y);
+    if (!ticked.length) return null;
+    const allEss = ticked.every((i) => testDetailsRows[i]?.testCategory === "ESS");
+    const rowsText = ticked.map((i) => i + 1).join(", ");
+    return (
+      <Alert
+        severity="info"
+        icon={<AssignmentIcon />}
+        sx={{ mx: 2, mt: 1, alignItems: "center" }}
+        action={
+          <Stack direction="row" spacing={1}>
+            <Button size="small" color="inherit" onClick={() => setSelectedESSTests([])}>
+              Clear
+            </Button>
+            <Button size="small" variant="contained" disabled={ticked.length < 2} onClick={() => handleGenerateESSTestReport()} sx={{ whiteSpace: "nowrap" }}>
+              {allEss ? "Make the ESS report" : "Make one report"} ({ticked.length})
+            </Button>
+          </Stack>
+        }
+      >
+        {ticked.length < 2
+          ? `Row ${rowsText} ticked. Tick the other rows (batches) that go in the same report.`
+          : `One report for test rows ${rowsText}.`}
+      </Alert>
+    );
+  };
+
+  const reportCell = (row, index) => {
+    const noReport = noReportOf(row);
+    if (noReport.noReport)
+      return (
+        // R&D test: no test report needed
+        <Box sx={{ maxWidth: 220 }}>
+          <Chip size="small" color="secondary" variant="outlined" label="No report (R&D)" />
+          {noReport.reason && (
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>
+              {noReport.reason}
+            </Typography>
+          )}
+          {row.id && !disableEditButton && (
+            <Button size="small" sx={{ mt: 0.25 }} onClick={() => saveNoReport(row, false)}>
+              Report needed
+            </Button>
+          )}
+        </Box>
+      );
+    const finished = !(row.endDate === null || Number(row.duration) === 0);
+    const report = madeReportOf(row);
+    const rowsOfReport = report ? (report.testIds?.length ? report.testIds : [report.testDetailId]).map(rowNoOf).filter((n) => n > 0) : [];
+    const ticked = selectedESSTests.includes(index);
+    const status = workflow ? reportForRow(workflow.reports || [], row.id, workflow.toPrepare) : null;
+    const canDelete = report && access?.isAdmin && !["final_issued", "withdrawn"].includes(report.stage);
+    return (
+      <Stack alignItems="center" spacing={0.5} sx={{ minWidth: 160 }}>
+        {report ? (
+          <>
+            <Tooltip title={rowsOfReport.length > 1 ? "Open the report of these test rows" : "Open this report"}>
+              <Button variant="contained" size="small" onClick={() => handleGenerateDraftFor(report)}>
+                Open report
+              </Button>
+            </Tooltip>
+            {rowsOfReport.length > 1 && (
+              <Chip size="small" variant="outlined" color="primary" label={`One report · rows ${rowsOfReport.join(", ")}`} />
+            )}
+          </>
+        ) : (
+          <>
+            <Tooltip title={finished ? "Make the report of this test row alone" : "Complete the test to enable report generation"}>
+              <span>
+                <Button variant="contained" size="small" disabled={!finished} onClick={() => handleGenerateReport(index)}>
+                  Report
+                </Button>
+              </span>
+            </Tooltip>
+            {finished && (
+              <Tooltip title="Tick the test rows (batches, ESS stages) that go in one report, then press Make one report above the table">
+                <FormControlLabel
+                  sx={{ m: 0, "& .MuiFormControlLabel-label": { fontSize: 12 } }}
+                  control={<Checkbox size="small" sx={{ p: 0.25 }} checked={ticked} onChange={(e) => handleESSCheckboxChange(index, e.target.checked)} />}
+                  label="Add to one report"
+                />
+              </Tooltip>
+            )}
+          </>
+        )}
+        {status && (
+          <ReportStageButton
+            compact
+            report={status}
+            me={workflow.me}
+            release={workflow.release}
+            jcNumber={jcNumber}
+            onChanged={refreshWorkflow}
+            onGenerateDraft={handleGenerateDraftFor}
+          />
+        )}
+        {!report && row.id && !disableEditButton && (!jcCategory || jcCategory === "TS1") && (
+          <Tooltip title="Test done only for R&D: no test report is needed">
+            <Button size="small" color="secondary" sx={{ fontSize: 11, whiteSpace: "nowrap" }} onClick={() => { setNoReportFor(row); setNoReportReason(""); }}>
+              No report (R&D)
+            </Button>
+          </Tooltip>
+        )}
+        {canDelete && (
+          <Tooltip title="Admin: delete this report (drafts, photos, graphs) to prepare it again">
+            <Button size="small" color="error" startIcon={<DeleteOutlineIcon fontSize="small" />} sx={{ fontSize: 11 }} onClick={() => { setDeleteFor(report); setDeleteTyped(""); }}>
+              Delete report
+            </Button>
+          </Tooltip>
+        )}
+      </Stack>
+    );
+  };
+
+  // ---- Admin: delete a report to prepare it again ----
+  const [deleteFor, setDeleteFor] = useState(null);
+  const [deleteTyped, setDeleteTyped] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const deleteWord = String(deleteFor?.reportNumber || "").trim() || "DELETE";
+  const deleteReport = async () => {
+    setDeleting(true);
+    try {
+      const { data } = await axios.post(`${serverBaseAddress}/api/ts1/reports/${deleteFor.testDetailId}/delete`, { confirm: deleteTyped.trim() });
+      const ids = deleteFor.testIds?.length ? deleteFor.testIds : [deleteFor.testDetailId];
+      setClearedNumbers((m) => ({ ...m, ...Object.fromEntries(ids.map((id) => [id, true])) }));
+      toast.success(`Report ${data.reportNumber || ""} deleted. Its test rows can be reported again.`);
+      setDeleteFor(null);
+      refreshWorkflow();
+    } catch (err) {
+      toast.error(errorText(err, "Could not delete the report"));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -932,6 +1085,7 @@ export default function JCPreview({
                 </TableContainer>
               )}
 
+              {testDetailsRows && testDetailsRows.length > 0 && combineBar()}
               {testDetailsRows && testDetailsRows.length > 0 && (
                 <TableContainer
                   component={Paper}
@@ -976,222 +1130,12 @@ export default function JCPreview({
                           <TableCell>{row.testReviewedBy}</TableCell>
                           {/* <TableCell>{row.reportPreparationStatus}</TableCell> */}
                           <TableCell>{row.testReportInstructions}</TableCell>
-                          <TableCell>{row.reportNumber}</TableCell>
+                          <TableCell>{reportNumberOf(row)}</TableCell>
                           <TableCell>{row.preparedBy}</TableCell>
                           <TableCell>{row.nablUploaded}</TableCell>
                           <TableCell>{row.reportStatus}</TableCell>
                           <TableCell>
-                            {row.testCategory === "ESS" ? (
-                              <Box
-                                sx={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 0.5,
-                                }}
-                              >
-                                {/* Checkbox with tooltip */}
-                                <Tooltip
-                                  title={
-                                    row.endDate === null ||
-                                    Number(row.duration) === 0
-                                      ? "Complete the test to enable report generation"
-                                      : selectedESSTests.includes(index)
-                                        ? "Selected for ESS Report"
-                                        : "Select this test for ESS Report"
-                                  }
-                                >
-                                  <span>
-                                    <Checkbox
-                                      checked={selectedESSTests.includes(index)}
-                                      disabled={
-                                        row.endDate === null ||
-                                        Number(row.duration) === 0
-                                      }
-                                      onChange={(e) =>
-                                        handleESSCheckboxChange(
-                                          index,
-                                          e.target.checked,
-                                        )
-                                      }
-                                      sx={{
-                                        "color": selectedESSTests.includes(
-                                          index,
-                                        )
-                                          ? "#9c27b0"
-                                          : "inherit",
-                                        "&.Mui-checked": {
-                                          color: "#9c27b0",
-                                        },
-                                      }}
-                                    />
-                                  </span>
-                                </Tooltip>
-
-                                {/* Curved arrows pointing to button - show for all selected ESS rows */}
-                                {selectedESSTests.includes(index) &&
-                                  (() => {
-                                    const buttonRowIndex = Math.max(
-                                      ...selectedESSTests,
-                                    );
-                                    const isButtonRow =
-                                      index === buttonRowIndex;
-                                    const isAboveButton =
-                                      index < buttonRowIndex;
-
-                                    return (
-                                      <>
-                                        {/* Arrow - curves based on position relative to button */}
-                                        {isAboveButton ? (
-                                          <SouthEastIcon
-                                            sx={{
-                                              "color": "#d32f2f",
-                                              "fontSize": 22,
-                                              "animation":
-                                                "curveDown 1.5s infinite",
-                                              "@keyframes curveDown": {
-                                                "0%, 100%": {
-                                                  transform: "translate(0, 0)",
-                                                },
-                                                "50%": {
-                                                  transform:
-                                                    "translate(3px, 3px)",
-                                                },
-                                              },
-                                            }}
-                                          />
-                                        ) : isButtonRow ? (
-                                          <ArrowForwardIcon
-                                            sx={{
-                                              "color": "#9c27b0",
-                                              "fontSize": 22,
-                                              "animation":
-                                                "bounceRight 1s infinite",
-                                              "@keyframes bounceRight": {
-                                                "0%, 100%": {
-                                                  transform: "translateX(0)",
-                                                },
-                                                "50%": {
-                                                  transform: "translateX(4px)",
-                                                },
-                                              },
-                                            }}
-                                          />
-                                        ) : (
-                                          <NorthEastIcon
-                                            sx={{
-                                              "color": "#d32f2f",
-                                              "fontSize": 22,
-                                              "animation":
-                                                "curveUp 1.5s infinite",
-                                              "@keyframes curveUp": {
-                                                "0%, 100%": {
-                                                  transform: "translate(0, 0)",
-                                                },
-                                                "50%": {
-                                                  transform:
-                                                    "translate(3px, -3px)",
-                                                },
-                                              },
-                                            }}
-                                          />
-                                        )}
-                                      </>
-                                    );
-                                  })()}
-
-                                {/* ESS Report Button - Shows ONLY on the last selected row */}
-                                {selectedESSTests.length > 0 &&
-                                  index === Math.max(...selectedESSTests) && (
-                                    <Tooltip
-                                      title={`Generate ESS Report with ${selectedESSTests.length} selected test(s)`}
-                                    >
-                                      <Button
-                                        variant="contained"
-                                        size="small"
-                                        startIcon={<AssignmentIcon />}
-                                        onClick={() =>
-                                          handleGenerateESSTestReport()
-                                        }
-                                        sx={{
-                                          "backgroundColor": "#9c27b0",
-                                          "ml": 0.5,
-                                          "whiteSpace": "nowrap",
-                                          "boxShadow":
-                                            "0 2px 8px rgba(156, 39, 176, 0.4)",
-                                          "&:hover": {
-                                            backgroundColor: "#7b1fa2",
-                                          },
-                                        }}
-                                      >
-                                        ESS Report ({selectedESSTests.length})
-                                      </Button>
-                                    </Tooltip>
-                                  )}
-                              </Box>
-                            ) : noReportOf(row).noReport ? (
-                              // R&D test: no test report needed
-                              <Box sx={{ maxWidth: 220 }}>
-                                <Chip size="small" color="secondary" variant="outlined" label="No report (R&D)" />
-                                {noReportOf(row).reason && (
-                                  <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>
-                                    {noReportOf(row).reason}
-                                  </Typography>
-                                )}
-                                {row.id && !disableEditButton && (
-                                  <Button size="small" sx={{ mt: 0.25 }} onClick={() => saveNoReport(row, false)}>
-                                    Report needed
-                                  </Button>
-                                )}
-                              </Box>
-                            ) : (
-                              <Stack alignItems="center" spacing={0.25}>
-                                <Tooltip
-                                  title={
-                                    row.endDate === null ||
-                                    Number(row.duration) === 0
-                                      ? "Complete the test to enable report generation"
-                                      : "Click to generate report"
-                                  }
-                                >
-                                  <span>
-                                    <Button
-                                      variant="contained"
-                                      onClick={() => handleGenerateReport(index)}
-                                      disabled={
-                                        row.endDate === null ||
-                                        Number(row.duration) === 0
-                                      }
-                                    >
-                                      Report
-                                    </Button>
-                                  </span>
-                                </Tooltip>
-                                {row.id && !disableEditButton && (!jcCategory || jcCategory === "TS1") && !reportForRow(workflow?.reports || [], row.id) && (
-                                  <Tooltip title="Test done only for R&D: no test report is needed">
-                                    <Button size="small" color="secondary" sx={{ fontSize: 11, whiteSpace: "nowrap" }} onClick={() => { setNoReportFor(row); setNoReportReason(""); }}>
-                                      No report (R&D)
-                                    </Button>
-                                  </Tooltip>
-                                )}
-                              </Stack>
-                            )}
-                            {workflow && !noReportOf(row).noReport && (
-                              <Box sx={{ mt: 0.5 }}>
-                                <ReportStageButton
-                                  compact
-                                  report={reportForRow(
-                                    workflow.reports,
-                                    row.id,
-                                    workflow.toPrepare,
-                                  )}
-                                  me={workflow.me}
-                                  release={workflow.release}
-                                  jcNumber={jcNumber}
-                                  onChanged={refreshWorkflow}
-                                  onGenerateDraft={handleGenerateDraftFor}
-                                />
-                              </Box>
-                            )}
+                            {reportCell(row, index)}
                           </TableCell>
                         </TableRow>
                       ))}
@@ -1321,6 +1265,34 @@ export default function JCPreview({
       )}
 
       {/* R&D test: no report needed */}
+      <Dialog open={!!deleteFor} onClose={() => !deleting && setDeleteFor(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Delete report {deleteFor?.reportNumber || ""}?</DialogTitle>
+        <DialogContent>
+          <Alert severity="error" sx={{ mb: 2 }}>
+            This deletes the report of test row{(deleteFor?.testIds || []).length > 1 ? "s" : ""}{" "}
+            {(deleteFor?.testIds?.length ? deleteFor.testIds : [deleteFor?.testDetailId]).map(rowNoOf).filter((n) => n > 0).join(", ")}: all its Word drafts,
+            its history and checklist ticks, the text saved in the report builder, and all its uploaded photos and graphs. It can't be undone.
+            The test rows then show Report again, to prepare the report from the start.
+          </Alert>
+          <TextField
+            fullWidth
+            autoFocus
+            size="small"
+            label={`Type ${deleteWord} to confirm`}
+            value={deleteTyped}
+            onChange={(e) => setDeleteTyped(e.target.value)}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteFor(null)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button color="error" variant="contained" disabled={deleting || deleteTyped.trim() !== deleteWord} onClick={deleteReport}>
+            {deleting ? "Deleting..." : "Delete the report"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       <Dialog open={!!noReportFor} onClose={() => setNoReportFor(null)} maxWidth="xs" fullWidth>
         <DialogTitle>No report needed (R&amp;D)</DialogTitle>
         <DialogContent>

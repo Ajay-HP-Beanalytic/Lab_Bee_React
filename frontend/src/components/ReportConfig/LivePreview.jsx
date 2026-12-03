@@ -13,10 +13,19 @@ import { previewableReport } from "../../Reports/Report_Functions/embeddedDocume
  * @param {object} props.config - the report config being edited
  * @param {string} props.version - changes whenever the config (or the photos) change
  * @param {(config) => Promise<Blob>} props.onPreview - makes the draft
+ * @param {boolean} [props.large] - many photos / graphs: no automatic refresh (each one rebuilds
+ *   the whole report), the preview is made when Refresh is pressed
  */
-export default function LivePreview({ config, version, onPreview }) {
+export default function LivePreview({ config, version, onPreview, large = false }) {
   const box = useRef(null);
-  const [auto, setAuto] = useState(true);
+  const [auto, setAuto] = useState(!large);
+  const largeSeen = useRef(large);
+  useEffect(() => {
+    if (large && !largeSeen.current) {
+      largeSeen.current = true;
+      setAuto(false);
+    }
+  }, [large]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [zoom, setZoom] = useState(0.62);
@@ -85,6 +94,11 @@ export default function LivePreview({ config, version, onPreview }) {
         </Button>
       </Stack>
       {busy && <LinearProgress />}
+      {large && !auto && !busy && (
+        <Alert severity="info" sx={{ m: 1, py: 0 }}>
+          A large report (many photos / graphs): the preview is made when you press Refresh.
+        </Alert>
+      )}
       {error && (
         <Alert severity="warning" sx={{ m: 1 }}>
           {error}

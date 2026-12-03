@@ -42,7 +42,7 @@ import SectionCard from "./SectionCard";
 import PhotoManager from "../../JC/ReportWorkflow/PhotoManager";
 import GraphManager from "../../JC/ReportWorkflow/GraphManager";
 import { PHASES, listPhotos } from "../../JC/ReportWorkflow/reportPhotos";
-import { defaultContent, eutRowsOf, photoModeOf, withFamily } from "../../Reports/reportLayouts";
+import { customTablesOf, defaultContent, eutRowsOf, photoModeOf, withFamily } from "../../Reports/reportLayouts";
 
 dayjs.extend(advancedFormat);
 
@@ -319,6 +319,7 @@ const ReportConfigDialogV2 = ({
     companyLogoBase64: logo.on ? logo.data : null,
     logoState: logo,
     docControl: prefill?.docControl || null,
+    signers: prefill?.signers || null, // draft names / designations (Signatories)
   });
 
   const previewVersion = JSON.stringify([
@@ -570,7 +571,10 @@ const ReportConfigDialogV2 = ({
             <SectionCard title="Tables">
               <Typography variant="body2">
                 Table 02: {(content?.euts || []).length} row(s) · Table 03: {(content?.rows || []).length} row(s)
-                {content?.table3 && String(content.table3.rows || "").trim() ? " · Table 04: included" : ""}
+                {(() => {
+                  const own = customTablesOf(content).filter((t) => String(t?.rows || "").trim()).length;
+                  return own ? ` · own tables: ${own}` : "";
+                })()}
               </Typography>
             </SectionCard>
             <SectionCard title="Photos, graphs and logo">
@@ -646,7 +650,7 @@ const ReportConfigDialogV2 = ({
         <Box sx={{ flex: onPreview ? "0 0 55%" : 1, overflowY: "auto", p: 2, minWidth: 0 }}>{renderStepContent(activeStep)}</Box>
         {onPreview && (
           <Box sx={{ flex: "0 0 45%", borderLeft: "1px solid #e3e8ee", minWidth: 0, display: { xs: "none", md: "flex" }, flexDirection: "column", bgcolor: "#fff" }}>
-            {open && <LivePreview config={buildConfig()} version={previewVersion} onPreview={onPreview} />}
+            {open && <LivePreview config={buildConfig()} version={previewVersion} onPreview={onPreview} large={(fileCounts || []).length > 40} />}
           </Box>
         )}
       </DialogContent>
