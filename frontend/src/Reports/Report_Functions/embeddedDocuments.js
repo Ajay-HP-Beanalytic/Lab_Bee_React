@@ -5,8 +5,8 @@
  * a Word "altChunk" that carries the uploaded file. Word shows the file's own content and
  * formatting there (and keeps it when the report is saved).
  *
- * The in-app preview (docx-preview) can't show an altChunk, so previewableReport() puts a short
- * note in its place for the preview only.
+ * The in-app preview (docx-preview) can't show an altChunk: reportPreview.js draws each file's
+ * own pages in its place.
  */
 import JSZip from "jszip";
 import { AlignmentType, Paragraph, TextRun } from "docx";
@@ -53,6 +53,24 @@ const bytesOf = (dataUrl) => {
  * @param {string[]} dataUrls - the .docx files, in the order of their markers
  * @returns {Promise<Blob>}
  */
+// The file's own header and footer (e.g. the controller software's blue line) would replace the
+// report's on its pages and, through "same as previous", on every page after it. Without them its
+// pages, and the ones after, keep the report's header (TEST REPORT, report no., DRAFT) and footer.
+const withReportHeader = async (bytes) => {
+  try {
+    const inner = await JSZip.loadAsync(bytes);
+    const main = inner.file("word/document.xml");
+    if (!main) return bytes;
+    const xml = await main.async("string");
+    const cleaned = xml.replace(/<w:(?:headerReference|footerReference)\s[^>]*\/>/g, "").replace(/<w:titlePg(?:\s[^>]*)?\/>/g, "");
+    if (cleaned === xml) return bytes;
+    inner.file("word/document.xml", cleaned);
+    return await inner.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+  } catch {
+    return bytes; // not a zip we can read: put in as it is
+  }
+};
+
 export const embedDocuments = async (blob, dataUrls) => {
   if (!dataUrls.length) return blob;
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
@@ -60,15 +78,15 @@ export const embedDocuments = async (blob, dataUrls) => {
   let rels = await zip.file("word/_rels/document.xml.rels").async("string");
   let types = await zip.file("[Content_Types].xml").async("string");
 
-  dataUrls.forEach((dataUrl, n) => {
+  for (const [n, dataUrl] of dataUrls.entries()) {
     const p = (doc.match(PARA) || []).find((x) => x.includes(markerText(n)));
-    if (!p) return;
+    if (!p) continue;
     const rid = `rIdLbDoc${n + 1}`;
     const file = `lbdoc${n + 1}.docx`;
-    zip.file(`word/${file}`, bytesOf(dataUrl));
+    zip.file(`word/${file}`, await withReportHeader(bytesOf(dataUrl)));
     rels = rels.replace("</Relationships>", `<Relationship Id="${rid}" Type="${ALT_TYPE}" Target="${file}"/></Relationships>`);
     doc = doc.replace(p, `<w:altChunk r:id="${rid}"/>`);
-  });
+  }
   if (!/Extension="docx"/i.test(types)) types = types.replace("</Types>", `<Default Extension="docx" ContentType="${DOCX_TYPE}"/></Types>`);
 
   zip.file("word/document.xml", doc);
@@ -79,20 +97,4 @@ export const embedDocuments = async (blob, dataUrls) => {
     mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     compression: "DEFLATE",
   });
-};
-
-/** For the in-app preview only: each embedded document shown as a short note */
-export const previewableReport = async (blob) => {
-  try {
-    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
-    const doc = await zip.file("word/document.xml")?.async("string");
-    if (!doc || !doc.includes("<w:altChunk")) return blob;
-    const note =
-      '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="808080"/><w:sz w:val="20"/></w:rPr>' +
-      "<w:t>[ Test document - inserted here as it is; open the report in Word to see it ]</w:t></w:r></w:p>";
-    zip.file("word/document.xml", doc.replace(/<w:altChunk\b[^>]*\/>/g, note));
-    return zip.generateAsync({ type: "blob" });
-  } catch {
-    return blob;
-  }
 };

@@ -193,11 +193,20 @@ export default function JCPreview({
 
   // Report workflow and checklist of this job card (stages, reviews, final issues)
   const [workflow, setWorkflow] = useState(null);
+  const [workflowError, setWorkflowError] = useState("");
   const refreshWorkflow = useCallback(() => {
     if (!open || !jcNumber || (jcCategory && jcCategory !== "TS1")) return;
     loadJcWorkflow(jcNumber)
-      .then(setWorkflow)
-      .catch(() => setWorkflow(null));
+      .then((w) => {
+        setWorkflow(w);
+        setWorkflowError("");
+      })
+      .catch((err) => {
+        setWorkflow(null);
+        // shown to Accounts / Administration: without it the report status and Accounts' OK
+        // box are missing with no reason given
+        setWorkflowError(errorText(err, "The report status of this job card could not be loaded"));
+      });
   }, [open, jcNumber, jcCategory]);
   useEffect(() => {
     refreshWorkflow();
@@ -348,8 +357,39 @@ export default function JCPreview({
     }
   };
 
+  // The builder saves its work under the report's first row. When that work has Table 03 batches of
+  // other rows of this job card (a report of several rows closed before its first draft, then
+  // opened again from one row), those rows belong to the report too: the row indices to open it
+  // with, or null when the saved work is of this row alone.
+  const savedReportRows = async (indices) => {
+    const first = testDetailsRows[Math.min(...indices)];
+    if (!first?.id) return null;
+    try {
+      const res = await axios.get(`${serverBaseAddress}/api/ts1/report-context/${first.id}`);
+      const ids = (res.data?.saved?.data?.content?.rows || []).map((r) => Number(r?.testId)).filter(Boolean);
+      const mine = madeReportOf(first);
+      const extra = [...new Set(ids)]
+        .map((id) => testDetailsRows.findIndex((r) => r.id === id))
+        .filter((i) => i >= 0 && !indices.includes(i))
+        // not a row of another report
+        .filter((i) => {
+          const other = madeReportOf(testDetailsRows[i]);
+          return !other || (mine && other.testDetailId === mine.testDetailId);
+        });
+      return extra.length ? [...indices, ...extra].sort((a, b) => a - b) : null;
+    } catch {
+      return null;
+    }
+  };
+
   const handleGenerateReport = async (rowIndex) => {
     const currentTestRow = testDetailsRows[rowIndex];
+    const together = await savedReportRows([rowIndex]);
+    if (together) {
+      toast.info(`The saved report covers test rows ${together.map((i) => i + 1).join(", ")}: opening it as one report.`, { autoClose: 7000 });
+      handleGenerateESSTestReport(together, { checked: true });
+      return;
+    }
 
     // Prepare comprehensive report data
     const comprehensiveReportData = {
@@ -480,6 +520,8 @@ export default function JCPreview({
               chambers: reportConfig.chambers,
               // layout, Table 02 rows, specifications and notes: the next draft starts from them
               content: reportConfig.content,
+              // the same draft version updated, unless a new version was asked for
+              replace: !reportConfig.newVersion,
               // an ESS report covers several test rows
               testIds: (pendingReportData.reportTests || [])
                 .map((t) => t.id)
@@ -501,13 +543,15 @@ export default function JCPreview({
             return uploadReportFile(
               testDetailId,
               blob,
-              { kind: "draft", source: "generated" },
+              { kind: "draft", source: "generated", replace: res.data.replaced ? "1" : undefined },
               fileName,
             );
           })
           .then((saved) => {
             toast.success(
-              `Draft saved in Lab Bee (Word version ${saved.version})`,
+              saved.replaced
+                ? `Draft version ${saved.version} updated in Lab Bee`
+                : `Draft saved in Lab Bee (Word version ${saved.version})`,
               { autoClose: 3000 },
             );
             refreshWorkflow();
@@ -648,12 +692,20 @@ export default function JCPreview({
   };
 
   //Handle ESS Test Report Generation:
-  const handleGenerateESSTestReport = async (indices = null) => {
-    const chosen = Array.isArray(indices) ? indices : selectedESSTests;
+  const handleGenerateESSTestReport = async (indices = null, { checked = false } = {}) => {
+    let chosen = Array.isArray(indices) ? indices : selectedESSTests;
     // Validation: At least one ESS test must be selected
     if (chosen.length === 0) {
       toast.warning("Tick the tests to put in one report first.");
       return;
+    }
+    // rows whose batches are already in the saved report (see savedReportRows)
+    if (!checked) {
+      const together = await savedReportRows(chosen);
+      if (together) {
+        toast.info(`The saved report also has test row${together.length - chosen.length > 1 ? "s" : ""} ${together.filter((i) => !chosen.includes(i)).map((i) => i + 1).join(", ")}: added to this report.`, { autoClose: 7000 });
+        chosen = together;
+      }
     }
 
     // Get all selected rows data (sorted by index to maintain order)
@@ -926,9 +978,14 @@ export default function JCPreview({
           );
         })()}
 
-        {/* Job card checklist (TS1) */}
+        {/* Accounts' OK for the final reports, and the job card checklist (TS1) */}
         {workflow && (
           <FinalReleaseBox data={workflow} onChanged={refreshWorkflow} />
+        )}
+        {!workflow && workflowError && isAdminOrAccounts && (
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            Reports and Accounts' OK for the final: {workflowError}
+          </Alert>
         )}
         {workflow && (
           <JCChecklistPanel
@@ -1225,6 +1282,7 @@ export default function JCPreview({
         allEutRows={pendingReportData?.eutRows || []}
         eutMatch={pendingReportData?.eutMatch || "serial"}
         testDetailId={pendingReportData?.currentTestRow?.id || null}
+        reportData={pendingReportData}
         onPreview={
           pendingReportData
             ? (cfg) => buildDraft(cfg).then((r) => r.blob)

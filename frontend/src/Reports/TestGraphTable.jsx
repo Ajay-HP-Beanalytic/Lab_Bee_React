@@ -78,32 +78,53 @@ const formatDate = (v) => (v && dayjs(v).isValid() ? dayjs(v).format("DD-MM-YYYY
 const formatTime = (v) => (v && dayjs(v).isValid() ? dayjs(v).format("hh:mm A") : "N/A");
 
 /**
- * @param {Object} comprehensiveData - currentTestRow: the test (row) of this data page;
- *   currentTestEutRows: its units under test
+ * What the data page prints, as text: from the test row and its units, or as edited in the
+ * report builder (Graphs step, content.dataTables)
+ * @returns {{ testType, startDate, endDate, startTime, endTime, severity, units: Array<{ nomenclature, qty, partNo, serialNo }> }}
+ */
+export const dataTableValues = (row, units) => {
+  const t = row || {};
+  return {
+    testType: t.testName || "",
+    startDate: formatDate(t.startDate),
+    endDate: formatDate(t.endDate),
+    startTime: formatTime(t.startDate),
+    endTime: formatTime(t.endDate),
+    severity: t.testProfile || "",
+    units: (units || []).map((u) => ({
+      nomenclature: u.nomenclature || "",
+      qty: String(u.qty ?? "").trim() ? String(u.qty).padStart(2, "0") : "",
+      partNo: u.partNo || "",
+      serialNo: u.serialNo || "",
+    })),
+  };
+};
+
+/**
+ * The data page's tables
+ * @param {object} v - dataTableValues()
  * @param {{ landscape?: boolean }} [options] - the page it is printed on
  */
-export const createTestGraphTable = (comprehensiveData, { landscape = false } = {}) => {
-  const t = comprehensiveData.currentTestRow || {};
+export const createDataTablePage = (v, { landscape = false } = {}) => {
   const [a, b, c, d] = DESCRIPTION;
 
   const description = table(
     [
-      new TableRow({ cantSplit: true, children: [cell("TEST TYPE", a), cell(t.testName, b + c + d, { colSpan: 3 })] }),
+      new TableRow({ cantSplit: true, children: [cell("TEST TYPE", a), cell(v.testType, b + c + d, { colSpan: 3 })] }),
       new TableRow({
         cantSplit: true,
-        children: [cell("TEST START DATE", a), cell(formatDate(t.startDate), b), cell("TEST END DATE", c), cell(formatDate(t.endDate), d)],
+        children: [cell("TEST START DATE", a), cell(v.startDate, b), cell("TEST END DATE", c), cell(v.endDate, d)],
       }),
       new TableRow({
         cantSplit: true,
-        children: [cell("TEST START TIME", a), cell(formatTime(t.startDate), b), cell("TEST END TIME", c), cell(formatTime(t.endDate), d)],
+        children: [cell("TEST START TIME", a), cell(v.startTime, b), cell("TEST END TIME", c), cell(v.endTime, d)],
       }),
-      new TableRow({ cantSplit: true, children: [cell("TEST SEVERITY", a), cell(t.testProfile, b + c + d, { colSpan: 3 })] }),
+      new TableRow({ cantSplit: true, children: [cell("TEST SEVERITY", a), cell(v.severity, b + c + d, { colSpan: 3 })] }),
     ],
     DESCRIPTION,
     landscape
   );
 
-  const units = comprehensiveData.currentTestEutRows || [];
   const head = { bold: true, size: 21 };
   const unitsTable = table(
     [
@@ -112,17 +133,11 @@ export const createTestGraphTable = (comprehensiveData, { landscape = false } = 
         cantSplit: true,
         children: ["S. No.", "Nomenclature", "Qty", "PART NUMBER", "Serial NUMBER"].map((h, i) => cell(h, UNITS[i], head)),
       }),
-      ...units.map(
+      ...(v.units || []).map(
         (u, i) =>
           new TableRow({
             cantSplit: true,
-            children: [
-              cell(`${i + 1}.`, UNITS[0]),
-              cell(u.nomenclature, UNITS[1]),
-              cell(String(u.qty ?? "").trim() ? String(u.qty).padStart(2, "0") : "N/A", UNITS[2]),
-              cell(u.partNo, UNITS[3]),
-              cell(u.serialNo, UNITS[4]),
-            ],
+            children: [cell(`${i + 1}.`, UNITS[0]), cell(u.nomenclature, UNITS[1]), cell(u.qty, UNITS[2]), cell(u.partNo, UNITS[3]), cell(u.serialNo, UNITS[4])],
           })
       ),
     ],
@@ -140,3 +155,11 @@ export const createTestGraphTable = (comprehensiveData, { landscape = false } = 
     new Paragraph({ children: [] }),
   ];
 };
+
+/**
+ * @param {Object} comprehensiveData - currentTestRow: the test (row) of this data page;
+ *   currentTestEutRows: its units under test
+ * @param {{ landscape?: boolean }} [options] - the page it is printed on
+ */
+export const createTestGraphTable = (comprehensiveData, options = {}) =>
+  createDataTablePage(dataTableValues(comprehensiveData.currentTestRow, comprehensiveData.currentTestEutRows), options);

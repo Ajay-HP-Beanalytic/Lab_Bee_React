@@ -784,8 +784,31 @@ async function coveredTestIds() {
   return covered;
 }
 
+// "Generate the draft" updates the report's latest Word draft in place (the same version), unless
+// a new version is asked for, while the report is still with the lab: prepared, in review or
+// returned by the reviewer. A draft that went to the customer, or one uploaded by hand, is kept as
+// it was: the next one is a new version. Returns { w, file } or null (a new version is made).
+const UPDATABLE_STAGES = ["prepared", "in_review", "returned"];
+async function updatableDraft(testDetailId) {
+  const w = await workflowRow(testDetailId);
+  if (!w || !UPDATABLE_STAGES.includes(w.stage)) return null;
+  const [file] = await query(
+    "SELECT * FROM ts1_report_files WHERE workflow_id = ? AND kind = 'draft' ORDER BY version DESC, id DESC LIMIT 1",
+    [w.id],
+  );
+  // a Word version uploaded by hand (edited in Word) is never overwritten by a generated one
+  if (!file || file.source !== "generated") return null;
+  // sent to the customer after this file was saved (both times from the database's clock)
+  const [sent] = await query(
+    "SELECT id FROM ts1_report_events WHERE workflow_id = ? AND action = 'draft_sent' AND done_at >= ? LIMIT 1",
+    [w.id, file.uploaded_at],
+  );
+  return sent ? null : { w, file };
+}
+
 // A new draft (generated in the report dialog, or a Word version uploaded): the report
-// starts at "Prepared", or goes back there after a return / customer changes.
+// starts at "Prepared", or goes back there after a return / customer changes. replace: the
+// latest draft version was updated in place (no new version).
 async function noteDraftFor(
   me,
   {
@@ -796,6 +819,7 @@ async function noteDraftFor(
     reportNumber,
     reportType,
     label,
+    replace = false,
   },
 ) {
   const ids = [
@@ -831,7 +855,7 @@ async function noteDraftFor(
   const stage = back ? "prepared" : w.stage;
   await query(
     `UPDATE ts1_report_workflow SET test_ids = ?, test_name = ?, stage = ?, stage_since = IF(stage = ?, stage_since, NOW()),
-       report_number = COALESCE(?, report_number), report_type = COALESCE(?, report_type), draft_version = draft_version + 1, updated_by = ? WHERE id = ?`,
+       report_number = COALESCE(?, report_number), report_type = COALESCE(?, report_type), draft_version = draft_version + ?, updated_by = ? WHERE id = ?`,
     [
       JSON.stringify(testIds?.length ? ids : testIdsOf(w)),
       testName || w.test_name,
@@ -839,17 +863,18 @@ async function noteDraftFor(
       stage,
       reportNumber || null,
       reportType || null,
+      replace ? 0 : 1,
       me.name,
       w.id,
     ],
   );
-  const v = w.draft_version + 1;
+  const v = w.draft_version + (replace ? 0 : 1);
   await logEvent(
     w,
     "draft",
     w.stage,
     stage,
-    label ? `${label} (version ${v})` : `Draft version ${v}`,
+    replace ? `Draft version ${v} updated` : label ? `${label} (version ${v})` : `Draft version ${v}`,
     me,
   );
   return { stage, workflowId: w.id };
@@ -1171,11 +1196,13 @@ const KINDS = {
   final_pdf: "Final (PDF)",
 };
 
-async function saveFile(w, kind, buffer, originalName, ext) {
-  const [{ v }] = await query(
-    "SELECT COALESCE(MAX(version), 0) + 1 AS v FROM ts1_report_files WHERE workflow_id = ? AND kind = ?",
-    [w.id, kind],
-  );
+async function saveFile(w, kind, buffer, originalName, ext, version = null) {
+  const [{ v }] = version
+    ? [{ v: version }]
+    : await query(
+        "SELECT COALESCE(MAX(version), 0) + 1 AS v FROM ts1_report_files WHERE workflow_id = ? AND kind = ?",
+        [w.id, kind],
+      );
   const folder = path.join(
     ISSUED_DIR(),
     String(dayjs().year()),
@@ -1270,6 +1297,27 @@ async function uploadFile(req) {
   }
 
   const ext = kind === "final_pdf" ? "pdf" : "docx";
+  // "Generate the draft" without a new version: the latest draft file is replaced (same version)
+  if (kind === "draft" && b.source === "generated" && truthy(b.replace)) {
+    const same = await updatableDraft(id);
+    if (same) {
+      const saved = await saveFile(w, kind, buf, req.file.originalname, ext, same.file.version);
+      await query(
+        `UPDATE ts1_report_files SET file_name = ?, file_path = ?, size = ?, sha256 = ?, note = COALESCE(?, note),
+           uploaded_by = ?, uploaded_by_id = ?, uploaded_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [String(req.file.originalname || `report.${ext}`).slice(0, 500), saved.rel, buf.length, sha256(buf), note, me.name, me.id, same.file.id],
+      );
+      // the file it replaces
+      if (same.file.file_path !== saved.rel) {
+        try {
+          await fs.remove(fullOf(same.file.file_path));
+        } catch {
+          /* already gone */
+        }
+      }
+      return { fileId: same.file.id, version: same.file.version, replaced: true, stage: (await workflowRow(id)).stage };
+    }
+  }
   const saved = await saveFile(w, kind, buf, req.file.originalname, ext);
   let meta = null;
   if (kind === "final_word") {
@@ -3241,6 +3289,7 @@ module.exports = {
   ensureWorkflowTables,
   noteDraft,
   requireDraftNumbers,
+  updatableDraft,
   closeProblems,
   recordClose,
   recordReopen,

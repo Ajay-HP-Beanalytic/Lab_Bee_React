@@ -24,6 +24,9 @@ import {
   Stack,
   Switch,
   Autocomplete,
+  InputAdornment,
+  Checkbox,
+  Tooltip,
 } from "@mui/material";
 import { Close as CloseIcon } from "@mui/icons-material";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
@@ -41,8 +44,13 @@ import LivePreview from "./LivePreview";
 import SectionCard from "./SectionCard";
 import PhotoManager from "../../JC/ReportWorkflow/PhotoManager";
 import GraphManager from "../../JC/ReportWorkflow/GraphManager";
+import DataTablesEditor from "./DataTablesEditor";
+import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
+import { HelpSections } from "../help/HelpButton";
+import { REPORT_HELP } from "../help/reportHelp";
 import { PHASES, listPhotos } from "../../JC/ReportWorkflow/reportPhotos";
 import { customTablesOf, defaultContent, eutRowsOf, photoModeOf, withFamily } from "../../Reports/reportLayouts";
+import { DEFAULT_PRESSURE } from "../../Reports/GeneralInfoTable";
 
 dayjs.extend(advancedFormat);
 
@@ -161,6 +169,7 @@ const ReportConfigDialogV2 = ({
   eutMatch = "serial", // "all": the test's EUT serial no. matched none, so these are all the job card's EUTs
   testDetailId = null, // the report's (first) test row: its work, photos and graphs are kept under it
   onPreview = null, // (config) => Promise<Blob>: the draft for the live preview
+  reportData = null, // the job card data of the report (for the test data tables in Graphs)
 }) => {
   const [activeStep, setActiveStep] = useState(0);
   const [testCode, setTestCode] = useState("");
@@ -176,6 +185,10 @@ const ReportConfigDialogV2 = ({
   const [photosVersion, setPhotosVersion] = useState(0); // a change of photos or graphs makes the preview again
   const [fileCounts, setFileCounts] = useState(null);
   const [restored, setRestored] = useState(null); // the saved work this session started from
+  // "Generate the draft" updates the current draft version unless this is ticked
+  const [newVersion, setNewVersion] = useState(false);
+  const draftInfo = prefill?.draft || null;
+  const [helpOpen, setHelpOpen] = useState(false);
 
   // ---- starting point ----
   const startFresh = (useLast) => {
@@ -206,6 +219,7 @@ const ReportConfigDialogV2 = ({
     }
     saveStatus.current.baseline = null;
     setSaveState({ status: "idle" });
+    setNewVersion(false);
     if (initialConfig) {
       // back from the draft's preview
       setReportType(initialConfig.reportType || defaultReportType);
@@ -320,6 +334,7 @@ const ReportConfigDialogV2 = ({
     logoState: logo,
     docControl: prefill?.docControl || null,
     signers: prefill?.signers || null, // draft names / designations (Signatories)
+    newVersion: !draftInfo?.updatable || newVersion,
   });
 
   const previewVersion = JSON.stringify([
@@ -375,6 +390,10 @@ const ReportConfigDialogV2 = ({
       .then((list) => setFileCounts(list))
       .catch(() => setFileCounts(null));
   }, [activeStep, testDetailId, photosVersion]);
+
+  // lab temperature, humidity and pressure, kept with the report's content
+  const labConditions = content?.lab || {};
+  const setLab = (key, value) => setContent((c) => (c ? { ...c, lab: { ...(c.lab || {}), [key]: value } } : c));
 
   const steps = ["Report Info", "Report Content", "Photos", "Logo & Graphs", "Review"];
 
@@ -459,6 +478,35 @@ const ReportConfigDialogV2 = ({
                   </LocalizationProvider>
                 </Grid>
               </Grid>
+              <Typography variant="subtitle2" sx={{ mt: 2 }}>
+                Lab environmental conditions (Table 01)
+              </Typography>
+              <Grid container spacing={2}>
+                {[
+                  ["temperature", "Temperature", "°C", "e.g. 24.5"],
+                  ["humidity", "Humidity", "%RH", "e.g. 55"],
+                  ["pressure", "Atmospheric pressure", "kPa", ""],
+                ].map(([key, label, unit, placeholder]) => (
+                  <Grid item xs={12} sm={4} key={key}>
+                    <TextField
+                      label={label}
+                      fullWidth
+                      margin="normal"
+                      placeholder={placeholder}
+                      value={key === "pressure" ? labConditions.pressure ?? DEFAULT_PRESSURE : labConditions[key] || ""}
+                      onChange={(e) => setLab(key, e.target.value)}
+                      InputProps={{ endAdornment: <InputAdornment position="end">{unit}</InputAdornment> }}
+                      helperText={
+                        key === "pressure"
+                          ? labConditions.pressure !== undefined && labConditions.pressure !== DEFAULT_PRESSURE
+                            ? `Usually ${DEFAULT_PRESSURE} kPa`
+                            : "Change only if needed"
+                          : "Left empty: printed as ____ to fill in by hand"
+                      }
+                    />
+                  </Grid>
+                ))}
+              </Grid>
             </SectionCard>
             <SectionCard title="Chambers used">
               <ChambersPicker chambers={chambers} setChambers={setChambers} options={prefill?.chamberOptions || []} fromRow={prefill?.suggested?.chambers || []} />
@@ -532,6 +580,7 @@ const ReportConfigDialogV2 = ({
             <SectionCard title="Graphs and test documents">
               <GraphManager testDetailId={testDetailId} content={content} onChanged={() => setPhotosVersion((v) => v + 1)} />
             </SectionCard>
+            <DataTablesEditor reportData={reportData} content={content} onContent={(patch) => setContent((c) => ({ ...c, ...patch }))} />
           </Box>
         );
 
@@ -552,6 +601,15 @@ const ReportConfigDialogV2 = ({
                 <Field label="Test Report Number">{testReportNumber}</Field>
                 {reportType === "NABL" && <Field label="ULR Number">{ulrNumber}</Field>}
                 <Field label="Report Issue Date">{originalReportIssueDate ? originalReportIssueDate.format("DD-MM-YYYY") : ""}</Field>
+                <Field label="Lab conditions">
+                  {[
+                    labConditions.temperature && `${labConditions.temperature} °C`,
+                    labConditions.humidity && `${labConditions.humidity} %RH`,
+                    `${labConditions.pressure ?? DEFAULT_PRESSURE} kPa`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </Field>
               </Box>
             </SectionCard>
             <SectionCard title={`Chambers (${chambers.length})`}>
@@ -623,13 +681,37 @@ const ReportConfigDialogV2 = ({
             )}
           </Stack>
           <Box>
+            <Button startIcon={<HelpOutlineIcon />} onClick={() => setHelpOpen(true)} sx={{ mr: 1 }}>
+              How it works
+            </Button>
             {testDetailId && (
               <Button onClick={saveProgress} sx={{ mr: 1 }} disabled={saveState.status === "saving"}>
                 Save progress
               </Button>
             )}
+            {draftInfo?.updatable ? (
+              <Tooltip
+                title={
+                  newVersion
+                    ? `Makes draft version ${draftInfo.version + 1}; version ${draftInfo.version} stays as it is`
+                    : `Generating updates draft version ${draftInfo.version} (no new version). Tick to keep it and make version ${draftInfo.version + 1}.`
+                }
+              >
+                <FormControlLabel
+                  sx={{ mr: 1.5 }}
+                  control={<Checkbox size="small" checked={newVersion} onChange={(e) => setNewVersion(e.target.checked)} />}
+                  label={<Typography variant="body2">Save as a new version</Typography>}
+                />
+              </Tooltip>
+            ) : (
+              draftInfo && (
+                <Tooltip title={`Draft version ${draftInfo.version} went to the customer or was uploaded by hand, so it is kept as it is`}>
+                  <Chip size="small" sx={{ mr: 1.5 }} label={`Makes draft version ${draftInfo.version + 1}`} />
+                </Tooltip>
+              )
+            )}
             <Button onClick={handleConfirm} variant="contained" sx={{ mr: 1 }}>
-              Generate the draft
+              {draftInfo?.updatable && !newVersion ? `Update draft v${draftInfo.version}` : "Generate the draft"}
             </Button>
             <IconButton onClick={handleClose} size="small" title="Save and close">
               <CloseIcon />
@@ -665,7 +747,7 @@ const ReportConfigDialogV2 = ({
           </Button>
           {activeStep === steps.length - 1 ? (
             <Button onClick={handleConfirm} variant="contained">
-              Generate the draft
+              {draftInfo?.updatable && !newVersion ? `Update draft v${draftInfo.version}` : "Generate the draft"}
             </Button>
           ) : (
             <Button onClick={() => setActiveStep((s) => s + 1)} variant="contained">
@@ -674,6 +756,27 @@ const ReportConfigDialogV2 = ({
           )}
         </Box>
       </DialogActions>
+      <Dialog open={helpOpen} onClose={() => setHelpOpen(false)} maxWidth="md" fullWidth scroll="paper">
+        <DialogTitle>
+          <Box display="flex" alignItems="center">
+            <Typography variant="h6" sx={{ flex: 1 }}>
+              {REPORT_HELP.title} - how it works
+            </Typography>
+            <IconButton size="small" onClick={() => setHelpOpen(false)}>
+              <CloseIcon />
+            </IconButton>
+          </Box>
+        </DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            {REPORT_HELP.summary}
+          </Typography>
+          <HelpSections help={REPORT_HELP} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setHelpOpen(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
     </Dialog>
   );
 };

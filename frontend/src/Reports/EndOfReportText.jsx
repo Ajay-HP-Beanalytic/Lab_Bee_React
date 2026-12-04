@@ -25,6 +25,9 @@ export const endOfTheReportLine = () => [
   ),
   new Paragraph({
     alignment: AlignmentType.LEFT,
+    // with the end line: "END OF THE REPORT" is never alone on the last page
+    keepNext: true,
+    keepLines: true,
     spacing: { before: 160, after: 200 },
     children: [run(reportDisclaimerNoteText.replace(/\s+/g, " ").trim(), { bold: true })],
   }),

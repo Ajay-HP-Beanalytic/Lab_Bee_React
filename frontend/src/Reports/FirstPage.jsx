@@ -37,9 +37,9 @@ import {
 const marker = (word) => new TextRun({ text: word, color: "FFFFFF", size: 2, font: "Calibri" });
 
 // First page sizes (half points): title 20 pt, "Submitted to" 14, company 18 (capitals),
-// address 14, issue date 12, signatures 12 - all Calibri
+// address 16, issue date 11, signatures 12 - all Calibri
 // sizes (half points) and colours of the lab's reports
-const SIZE = { title: 40, submittedTo: 28, company: 32, address: 28, issueDate: 22, signature: 24 };
+const SIZE = { title: 40, submittedTo: 28, company: 36, address: 32, issueDate: 22, signature: 24 };
 const COMPANY_COLOR = "17365D";
 
 // "Prepared By" heading, with the place for the signature under it
