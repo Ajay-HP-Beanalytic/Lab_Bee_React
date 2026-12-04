@@ -14,6 +14,7 @@ import {
   BorderStyle,
   ImageRun,
   PageBreak,
+  LineRuleType,
 } from "docx";
 import { boldParts, stripBold } from "../../functions/boldText";
 import { richBlocks } from "../../functions/richText";
@@ -86,6 +87,7 @@ export const fitInBox = (size, maxW, maxH) => {
 export const createCaptionParagraph = (text, options = {}) => {
   return new Paragraph({
     alignment: options.alignment || AlignmentType.LEFT,
+    ...(options.keepNext ? { keepNext: true } : {}),
     spacing: {
       before: options.before || 100,
       after: options.after || 100,
@@ -119,6 +121,7 @@ export const createParagraph = (text, options = {}) => {
   return new Paragraph({
     alignment: options.alignment || AlignmentType.LEFT,
     spacing: options.spacing || {},
+    ...(options.keepNext ? { keepNext: true } : {}),
     children: texts.map((t) =>
       createTextRun(t, {
         bold: options.bold,
@@ -168,12 +171,13 @@ export const createRichParagraphs = (value, options = {}) => {
           font: options.font || "Calibri",
           color: options.color || "000000",
         });
-  if (!blocks.length) return [createParagraph(options.empty ?? "", { alignment: options.alignment })];
+  if (!blocks.length) return [createParagraph(options.empty ?? "", { alignment: options.alignment, keepNext: options.keepNext })];
   return blocks.map(
     (b) =>
       new Paragraph({
         // list items are left aligned with their marker, so they read as a list
         alignment: b.list ? AlignmentType.LEFT : options.alignment || AlignmentType.LEFT,
+        ...(options.keepNext ? { keepNext: true } : {}),
         ...(b.list ? { indent: { left: 240 + (b.level || 0) * 240, hanging: 200 } } : {}),
         children: [
           ...(b.list ? [createTextRun(b.list === "bullet" ? "•  " : `${b.number}.  `, options)] : []),
@@ -185,7 +189,7 @@ export const createRichParagraphs = (value, options = {}) => {
 
 /** A table cell with formatted text, centered ("N/A" when empty) */
 export const createRichCell = (value, options = {}) =>
-  createTableCell(createRichParagraphs(value, { alignment: AlignmentType.CENTER, empty: "N/A" }), {
+  createTableCell(createRichParagraphs(value, { alignment: AlignmentType.CENTER, empty: "N/A", keepNext: options.keepNext }), {
     ...options,
     alignment: AlignmentType.CENTER,
   });
@@ -252,6 +256,7 @@ export const createTableCell = (content, options = {}) => {
     cellConfig.children = [
       createParagraph(content, {
         alignment: options.alignment || AlignmentType.LEFT,
+        keepNext: options.keepNext,
         bold: options.bold,
         size: options.size,
         font: options.font,
@@ -377,6 +382,8 @@ export const createTableHeadingParagraph = (text, options = {}) => {
       after: options.after || 100,
     },
     alignment: options.alignment || AlignmentType.CENTER,
+    // with its table: never alone at the bottom of a page
+    keepNext: true,
   });
 };
 
@@ -644,9 +651,16 @@ export const tableNumbering = () => {
   };
 };
 
-/** A page break, marked so that a page break right before a new section can be left out */
+/**
+ * A page break, marked so that a page break right before a new section can be left out. Its line
+ * is only 1 pt high: a full page still has room for it, so it never spills onto the next page by
+ * itself (which would leave an empty page, the break then moving the text one page further).
+ */
 export const pageBreakParagraph = () => {
-  const p = new Paragraph({ children: [new PageBreak()] });
+  const p = new Paragraph({
+    spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT },
+    children: [new PageBreak(), new TextRun({ text: "", size: 2 })],
+  });
   p.lbPageBreak = true;
   return p;
 };

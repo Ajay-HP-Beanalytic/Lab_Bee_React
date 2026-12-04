@@ -1,8 +1,9 @@
 // The on-screen preview can't draw Word's text watermark, so it shows DRAFT over each page in the
 // same place. Spread into the sx of the box that holds the rendered document.
 export const draftOverlaySx = {
-  "& section.docx-preview": { position: "relative" },
-  "& section.docx-preview::after": {
+  // lb-inserted-page: a page of a Word file put in as it is (reportPreview.js)
+  "& section.docx-preview, & section.lb-inserted-page": { position: "relative" },
+  "& section.docx-preview::after, & section.lb-inserted-page::after": {
     content: '"DRAFT"',
     position: "absolute",
     top: "50%",

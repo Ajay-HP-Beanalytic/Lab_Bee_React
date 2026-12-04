@@ -11,7 +11,7 @@
 
 import { AlignmentType, ImageRun, Paragraph, TextRun } from "docx";
 import { createCaptionParagraph, fitInBox } from "./Report_Functions/docxHelpers";
-import { createTestGraphTable } from "./TestGraphTable";
+import { createDataTablePage, dataTableValues } from "./TestGraphTable";
 import { FAMILIES, batchOfGroup, countSerials, dataPageModeOf, familyOf, reportBatches } from "./reportLayouts";
 import { documentMarker, isDocxDataUrl } from "./Report_Functions/embeddedDocuments";
 
@@ -33,6 +33,91 @@ const heading = (text) =>
   });
 
 export const isDocumentFile = (p) => !/^image\//.test(p.mime || "image/");
+
+/**
+ * Where the test data pages' values come from (the test rows, the builder's Table 03 and EUTs)
+ * @param {object[]} batches - the report's batches (reportBatches) whose rows are in the report
+ */
+const dataPageRows = (comprehensiveData, content, batches) => {
+  const tests = comprehensiveData?.reportTestRows || [];
+  const isEss = content?.family === "ess";
+  // TEST SEVERITY/PROFILE: the profile written in the builder's Table 03 row of this test,
+  // else (a report of one test) any profile written there, else the job card's profile / standard
+  const builderRows = content?.rows || [];
+  const filled = (r) => String(r?.profile || "").trim();
+  const withProfile = (t) => {
+    const r =
+      builderRows.find((x) => x.testId && t?.id && String(x.testId) === String(t.id) && filled(x)) ||
+      (tests.length <= 1 ? builderRows.find(filled) : null);
+    return { ...(t || {}), testProfile: filled(r) || t?.testProfile || t?.standard || "" };
+  };
+  // UNITS UNDER TEST of a batch: its serial numbers (Table 03's EUT serial of the batch, else the
+  // job card row's) -> the units with those serial numbers; else the report's one kind of unit
+  // with the batch's serial numbers and their count ("082 to 088 & 090 to 092" -> 10)
+  const unitsOf = (row) => {
+    const units = comprehensiveData?.currentTestEutRows || [];
+    const typed = String(builderRows.find((x) => x.testId && String(x.testId) === String(row?.id))?.eutSerial || "").trim();
+    const serial = typed && !/^refer/i.test(typed) ? typed : String(row?.eutSerialNo || "").trim();
+    if (!serial) return units;
+    const wanted = serialsOf(serial);
+    const mine = units.filter((u) => serialsOf(u.serialNo).some((x) => wanted.includes(x)));
+    // a unit row of the job card that has more serial numbers than this batch (001, 002, 003):
+    // only the batch's own ones (001) and their count
+    if (mine.length)
+      return mine.map((u) => {
+        const own = serialsOf(u.serialNo).filter((x) => wanted.includes(x));
+        return own.length < serialsOf(u.serialNo).length ? { ...u, serialNo: own.join(", "), qty: String(own.length) } : u;
+      });
+    if (units.length === 1) return [{ ...units[0], serialNo: serial, qty: String(countSerials(serial)) }];
+    return units;
+  };
+  // One table for all the batches: the first batch's start to the last batch's end, their profiles
+  const allBatchesRow = () => {
+    const rows = batches.map((b) => withProfile(tests.find((t) => String(t.id) === b.testId)));
+    const unique = (key) => [...new Set(rows.map((r) => String(r[key] || "").trim()).filter(Boolean))].join(" / ");
+    const time = (v) => (v && !Number.isNaN(new Date(v).getTime()) ? new Date(v).getTime() : null);
+    const pick = (key, later) =>
+      rows.map((r) => r[key]).filter((v) => time(v) != null).reduce((a, v) => (a == null || (later ? time(v) > time(a) : time(v) < time(a)) ? v : a), null);
+    return {
+      testName: unique("testName"),
+      startDate: pick("startDate", false),
+      endDate: pick("endDate", true),
+      testProfile: unique("testProfile"),
+    };
+  };
+  // of the sub-test these graphs belong to (ESS), else of the report's test
+  const mainRow = (group) =>
+    withProfile(
+      tests.find((t) => group && norm(t.testName) === norm(group)) ||
+        (isEss ? tests.find((t) => familyOf("", t.testName) === "thermal") : null) ||
+        comprehensiveData?.currentTestRow ||
+        {}
+    );
+  return { withProfile, unitsOf, allBatchesRow, mainRow };
+};
+
+/**
+ * The test data tables the report can print before its graphs, with what they print unless
+ * edited in the builder (content.dataTables[key]): a batch's (key: its test row id), one for all
+ * the batches ("all"), or the report's ("main"). Empty when the layout has no data page.
+ * @returns {Array<{ key: string, title: string, values: object }>}
+ */
+export const dataTablesOf = (comprehensiveData, content) => {
+  const family = FAMILIES[content?.family];
+  const mode = family?.dataPage ? dataPageModeOf(content) : "none";
+  if (mode === "none") return [];
+  const tests = comprehensiveData?.reportTestRows || [];
+  const batches = reportBatches(content).filter((b) => tests.some((t) => String(t.id) === b.testId));
+  const { withProfile, unitsOf, allBatchesRow, mainRow } = dataPageRows(comprehensiveData, content, batches);
+  const units = comprehensiveData?.currentTestEutRows;
+  if (batches.length && mode === "once") return [{ key: "all", title: "All batches", values: dataTableValues(allBatchesRow(), units) }];
+  if (batches.length)
+    return batches.map((b) => {
+      const row = tests.find((t) => String(t.id) === b.testId);
+      return { key: b.testId, title: b.label, values: dataTableValues(withProfile(row), unitsOf(row)) };
+    });
+  return [{ key: "main", title: "Test data table", values: dataTableValues(mainRow(null), units) }];
+};
 
 /**
  * @param {string[]} [embeds] - collects the Word files to put in (their markers are numbered by it)
@@ -63,44 +148,9 @@ export const graphBlocks = async (comprehensiveData, reportConfig, embeds = []) 
   const thermalPart = (group) => !isEss || familyOf("", group || "") === "thermal";
   const mode = family?.dataPage ? dataPageModeOf(content) : "none";
   const dataPagesDone = new Set(); // "main", or a batch's test row id
-  // TEST SEVERITY/PROFILE: the profile written in the builder's Table 03 row of this test,
-  // else (a report of one test) any profile written there, else the job card's profile / standard
-  const builderRows = content.rows || [];
-  const filled = (r) => String(r?.profile || "").trim();
-  const withProfile = (t) => {
-    const r =
-      builderRows.find((x) => x.testId && t.id && String(x.testId) === String(t.id) && filled(x)) ||
-      (tests.length <= 1 ? builderRows.find(filled) : null);
-    return { ...t, testProfile: filled(r) || t.testProfile || t.standard || "" };
-  };
-  // UNITS UNDER TEST of a batch: its serial numbers (Table 03's EUT serial of the batch, else the
-  // job card row's) -> the units with those serial numbers; else the report's one kind of unit
-  // with the batch's serial numbers and their count ("082 to 088 & 090 to 092" -> 10)
-  const unitsOf = (row) => {
-    const units = comprehensiveData?.currentTestEutRows || [];
-    const typed = String(builderRows.find((x) => x.testId && String(x.testId) === String(row?.id))?.eutSerial || "").trim();
-    const serial = typed && !/^refer/i.test(typed) ? typed : String(row?.eutSerialNo || "").trim();
-    if (!serial) return units;
-    const wanted = serialsOf(serial);
-    const mine = units.filter((u) => serialsOf(u.serialNo).some((x) => wanted.includes(x)));
-    if (mine.length) return mine;
-    if (units.length === 1) return [{ ...units[0], serialNo: serial, qty: String(countSerials(serial)) }];
-    return units;
-  };
-  // One table for all the batches: the first batch's start to the last batch's end, their profiles
-  const allBatchesRow = () => {
-    const rows = batches.map((b) => withProfile(tests.find((t) => String(t.id) === b.testId)));
-    const unique = (key) => [...new Set(rows.map((r) => String(r[key] || "").trim()).filter(Boolean))].join(" / ");
-    const time = (v) => (v && !Number.isNaN(new Date(v).getTime()) ? new Date(v).getTime() : null);
-    const pick = (key, later) =>
-      rows.map((r) => r[key]).filter((v) => time(v) != null).reduce((a, v) => (a == null || (later ? time(v) > time(a) : time(v) < time(a)) ? v : a), null);
-    return {
-      testName: unique("testName"),
-      startDate: pick("startDate", false),
-      endDate: pick("endDate", true),
-      testProfile: unique("testProfile"),
-    };
-  };
+  const { withProfile, unitsOf, allBatchesRow, mainRow } = dataPageRows(comprehensiveData, content, batches);
+  // a table edited in the builder (Graphs step) is printed as edited
+  const edited = (key) => content.dataTables?.[key] || null;
   const blocks = [];
 
   for (let i = 0; i < files.length; i++) {
@@ -136,26 +186,17 @@ export const graphBlocks = async (comprehensiveData, reportConfig, embeds = []) 
           !wanted || !(batchId || thermalPart(group))
             ? null
             : batches.length && mode === "once"
-              ? { row: allBatchesRow(), units: comprehensiveData?.currentTestEutRows }
+              ? { key: "all", row: allBatchesRow(), units: comprehensiveData?.currentTestEutRows }
               : batchId
                 ? (() => {
                     const row = tests.find((t) => String(t.id) === batchId);
-                    return { row: withProfile(row), units: unitsOf(row) };
+                    return { key: batchId, row: withProfile(row), units: unitsOf(row) };
                   })()
                 : batches.length
                   ? null
-                  : {
-                      // of the sub-test these graphs belong to (ESS), else of the report's test
-                      row: withProfile(
-                        tests.find((t) => group && norm(t.testName) === norm(group)) ||
-                          (isEss ? tests.find((t) => familyOf("", t.testName) === "thermal") : null) ||
-                          comprehensiveData?.currentTestRow ||
-                          {}
-                      ),
-                      units: comprehensiveData?.currentTestEutRows,
-                    };
+                  : { key: "main", row: mainRow(group), units: comprehensiveData?.currentTestEutRows };
         if (page) {
-          children.push(...createTestGraphTable({ ...comprehensiveData, currentTestRow: page.row, currentTestEutRows: page.units }, { landscape }));
+          children.push(...createDataTablePage(edited(page.key) || dataTableValues(page.row, page.units), { landscape }));
           dataPagesDone.add(key);
         }
         children.push(heading(f.caption ? f.caption.toUpperCase() : "GRAPHICAL REPRESENTATION OF TEST"));
@@ -177,7 +218,7 @@ export const graphBlocks = async (comprehensiveData, reportConfig, embeds = []) 
         for (const line of noteLines) children.push(createCaptionParagraph(line, { alignment: "left" }));
       }
     }
-    blocks.push({ group, landscape, newPage, children });
+    blocks.push({ group, landscape, newPage, document: isDocumentFile(f), children });
   }
   return blocks;
 };

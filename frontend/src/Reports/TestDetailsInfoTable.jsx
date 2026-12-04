@@ -53,19 +53,23 @@ export const createTestDetailsInfoTable = (comprehensiveData, reportConfig) => {
     tableHeader: true,
     children: [createHeaderCell(byBatch ? "Batch’s" : "S. No.", { width: 8 }), ...columns.map((c) => createHeaderCell(COLUMN_TEXT[c], { width: widthOf(c) }))],
   });
-  const dataRows = (content.rows || []).map(
-    (row, index) =>
-      new TableRow({
-        children: [
-          createCenteredDataCell(byBatch ? `Batch-${String(index + 1).padStart(2, "0")}` : `${index + 1}.`, { width: 8 }),
-          ...columns.map((c) =>
-            c === "observation"
-              ? createRichCell(row[c] || "", { width: widthOf(c) }) // bold / italic / underline / lists as typed
-              : createCenteredDataCell(c === "chamber" ? row.chamber || chambersOf(row) : row[c] || "", { width: widthOf(c) })
-          ),
-        ],
-      })
-  );
+  // the last row stays on the page of the note under the table (else the note can be left alone
+  // on a page of its own before Appendix A)
+  const rows3 = content.rows || [];
+  const withNote = !!String(content.notes || "").trim();
+  const dataRows = rows3.map((row, index) => {
+    const keepNext = withNote && index === rows3.length - 1;
+    return new TableRow({
+      children: [
+        createCenteredDataCell(byBatch ? `Batch-${String(index + 1).padStart(2, "0")}` : `${index + 1}.`, { width: 8, keepNext }),
+        ...columns.map((c) =>
+          c === "observation"
+            ? createRichCell(row[c] || "", { width: widthOf(c), keepNext }) // bold / italic / underline / lists as typed
+            : createCenteredDataCell(c === "chamber" ? row.chamber || chambersOf(row) : row[c] || "", { width: widthOf(c), keepNext })
+        ),
+      ],
+    });
+  });
 
   const notes = String(content.notes || "")
     .split("\n")

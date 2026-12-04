@@ -96,12 +96,23 @@ const dateRuns = (value, bold = false) => {
   ];
 };
 
+// Lab conditions typed in the report builder (Report Info > Report details); a plain number gets
+// its unit, anything else is printed as typed, and an empty one is left as a blank to fill in
+export const DEFAULT_PRESSURE = "91.32";
+const withUnit = (value, unit) => {
+  const v = String(value ?? "").trim();
+  if (!v) return "____";
+  return /^[-+]?\d+(\.\d+)?$/.test(v) ? `${v}${unit}` : v;
+};
+
 const labelled = (label, valueRuns) =>
   line([text(label, { bold: true }), ...valueRuns]);
 
 export const createGeneralInfoTable = (comprehensiveData, reportConfig) => {
   const d = comprehensiveData || {};
   const tableNo = reportConfig?.tableNo || tableNumbering();
+
+  const lab = reportConfig?.content?.lab || {};
 
   const eutCount = d.eutRows?.filter((row) => !row.temporary)?.length || 0;
 
@@ -129,12 +140,11 @@ export const createGeneralInfoTable = (comprehensiveData, reportConfig) => {
         "Mahadevapura, Bangalore -560048, Karnataka, INDIA",
       ].map((t) => line(text(t))),
     ],
-    // typed in by hand in the report
     [
       "Lab Environmental Conditions",
       [
-        line(text("Temperature: ____, Humidity: ____,")),
-        line(text("Atmospheric Pressure: 91.32kPa")),
+        line(text(`Temperature: ${withUnit(lab.temperature, "°C")}, Humidity: ${withUnit(lab.humidity, "%RH")},`)),
+        line(text(`Atmospheric Pressure: ${withUnit(lab.pressure ?? DEFAULT_PRESSURE, "kPa")}`)),
       ],
     ],
     ["Project Name", [line(text(d.projectName || "N/A"))]],

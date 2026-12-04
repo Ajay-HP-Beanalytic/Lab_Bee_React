@@ -15,7 +15,7 @@ import CloseIcon from "@mui/icons-material/Close";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { PAGE_HELP, PROCESS_HELP } from "./helpContent";
 
-function HelpSections({ help }) {
+export function HelpSections({ help }) {
   return help.sections.map((s) => (
     <Box key={s.heading} mb={2}>
       <Typography variant="subtitle2" fontWeight={700} gutterBottom>

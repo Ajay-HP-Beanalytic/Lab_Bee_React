@@ -12,7 +12,7 @@
 
 import { AlignmentType, ImageRun, Paragraph, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } from "docx";
 import { FAMILIES, batchOfGroup, groupTitle, photoModeOf, samplesOf, testTitle } from "./reportLayouts";
-import { createCaptionParagraph, fitInBox } from "./Report_Functions/docxHelpers";
+import { createCaptionParagraph, fitInBox, pageBreakParagraph } from "./Report_Functions/docxHelpers";
 
 const PHASES = [
   ["before", "BEFORE TEST:"],
@@ -37,20 +37,13 @@ const fit = (p, layout) => {
 const NONE = { style: "none", size: 0, color: "FFFFFF" };
 const BORDERS = { top: NONE, bottom: NONE, left: NONE, right: NONE, insideHorizontal: NONE, insideVertical: NONE };
 
-const photoParagraphs = (p, layout) => [
-  ...(p.label
-    ? [
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          keepNext: true,
-          spacing: { before: 120, after: 40 },
-          children: [new TextRun({ text: p.label, bold: true, size: 22, font: "Calibri", color: "000000", underline: {} })],
-        }),
-      ]
-    : []),
+// A photo with its caption under it. In the photo table nothing is "keep with next": the row
+// can't break across pages anyway, and a kept row would drag the rows after it (and the headings
+// before it) onto the next page, leaving a near-empty page behind.
+const photoParagraphs = (p, layout, inTable = false) => [
   new Paragraph({
     alignment: AlignmentType.CENTER,
-    keepNext: !!p.caption,
+    keepNext: !inTable && !!p.caption,
     spacing: { before: 80, after: p.caption ? 20 : 80 },
     children: [new ImageRun({ data: p.dataUrl, transformation: fit(p, layout) })],
   }),
@@ -65,72 +58,75 @@ const photoParagraphs = (p, layout) => [
     : []),
 ];
 
-const cell = (children, verticalAlign = VerticalAlign.CENTER) =>
-  new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, verticalAlign, borders: BORDERS, children });
+const cell = (children) =>
+  new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, verticalAlign: VerticalAlign.TOP, borders: BORDERS, children });
 
-// Half-width photos two per row, full-width ones alone
+// Half-width photos side by side, two to a row of one borderless table (a photo is moved to
+// another place in Word by dragging it, or cut and paste, into another cell); full-width ones
+// alone, and a single photo in the middle of the page
 function layoutPhotos(list) {
   const out = [];
-  let pair = [];
+  let run = [];
   const flush = () => {
-    if (!pair.length) return;
-    // an axis alone sits in the middle of the page, with its name above it
-    if (pair.length === 1 && pair[0].label) {
-      out.push(...photoParagraphs(pair[0], "half"));
-      pair = [];
+    if (!run.length) return;
+    if (run.length === 1) {
+      out.push(...photoParagraphs(run[0], "half"));
+      run = [];
       return;
     }
-    const align = pair.some((p) => p.label) ? VerticalAlign.TOP : VerticalAlign.CENTER;
-    out.push(
-      new Table({
-        width: { size: 100, type: WidthType.PERCENTAGE },
-        borders: BORDERS,
-        rows: [
-          new TableRow({
-            cantSplit: true,
-            children: [cell(photoParagraphs(pair[0], "half"), align), cell(pair[1] ? photoParagraphs(pair[1], "half") : [new Paragraph({ children: [] })], align)],
-          }),
-        ],
-      })
-    );
-    pair = [];
+    const rows = [];
+    for (let i = 0; i < run.length; i += 2) {
+      rows.push(
+        new TableRow({
+          cantSplit: true,
+          children: [cell(photoParagraphs(run[i], "half", true)), cell(run[i + 1] ? photoParagraphs(run[i + 1], "half", true) : [new Paragraph({ children: [] })])],
+        })
+      );
+    }
+    out.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: BORDERS, rows }));
+    run = [];
   };
   for (const p of list) {
     if (p.layout === "full") {
       flush();
       out.push(...photoParagraphs(p, "full"));
-    } else {
-      pair.push(p);
-      if (pair.length === 2) flush();
-    }
+    } else run.push(p);
   }
   flush();
   return out;
 }
 
-const heading = (text, { size, before, after, underline }) =>
+const heading = (text, { size, before, after, underline, center = false }) =>
   new Paragraph({
     keepNext: true,
+    alignment: center ? AlignmentType.CENTER : AlignmentType.LEFT,
     spacing: { before, after },
     children: [new TextRun({ text, bold: true, size, font: "Calibri", color: "000000", ...(underline ? { underline: {} } : {}) })],
   });
 const phaseHeading = (text) => heading(text, { size: 22, before: 240, after: 80, underline: true });
-const groupHeading = (text) => heading(text, { size: 22, before: 160, after: 60, underline: true });
-const sampleHeading = (text) => heading(text, { size: 24, before: 400, after: 60, underline: true });
+// a sample's serial number / a batch or group name: centred; BEFORE TEST, TEST SETUP ...: left
+const groupHeading = (text) => heading(text, { size: 22, before: 160, after: 60, underline: true, center: true });
+const sampleHeading = (text) => heading(text, { size: 24, before: 400, after: 60, underline: true, center: true });
 
-// "... TEST PHOTOS": blue, underlined and centred, as in the lab's reports
-const photosTitle = (text, newPage = false) =>
+// "... TEST PHOTOS": blue, underlined and centred, as in the lab's reports. On a new page: after a
+// page break (Delete / Backspace takes it out in Word; "page break before" would not)
+const photosTitle = (text, newPage = false) => [
+  ...(newPage ? [pageBreakParagraph()] : []),
   new Paragraph({
     keepNext: true,
-    pageBreakBefore: newPage,
     alignment: AlignmentType.CENTER,
     spacing: { before: 240, after: 160 },
     children: [new TextRun({ text, bold: true, size: 28, font: "Calibri", color: "1F497D", underline: {} })],
-  });
+  }),
+];
 
-// The axes' photos side by side, each axis with its name above its first photo
+// Each axis: its name, centred over its photos (side by side)
+const axisHeading = (text) => heading(text, { size: 22, before: 160, after: 40, underline: true, center: true });
 const axisPhotos = (photos) =>
-  AXES.flatMap(([phase, label]) => photos.filter((p) => p.phase === phase).map((p, i) => ({ ...p, label: i === 0 ? label : "" })));
+  AXES.flatMap(([phase, label]) => {
+    const own = photos.filter((p) => p.phase === phase);
+    return own.length ? [axisHeading(label), ...layoutPhotos(own)] : [];
+  });
 
 // One phase after another, for the photos given (noSetupTitle: the part's title already says it)
 const byPhase = (photos, withGroups, noSetupTitle = false) => {
@@ -141,7 +137,7 @@ const byPhase = (photos, withGroups, noSetupTitle = false) => {
       const labels = withGroups ? [...new Set(all.map((p) => (p.group || "").trim()))] : [null];
       for (const label of labels) {
         if (label) out.push(groupHeading(label));
-        out.push(...layoutPhotos(axisPhotos(label === null ? all : all.filter((p) => (p.group || "").trim() === label))));
+        out.push(...axisPhotos(label === null ? all : all.filter((p) => (p.group || "").trim() === label)));
       }
       continue;
     }
@@ -189,9 +185,9 @@ export const testPhotoParts = (comprehensiveData, reportConfig) => {
   const free = photos.filter((p) => !(p.group || "").trim());
   const title = photos.length
     ? [
-        createCaptionParagraph("APPENDIX-A", { alignment: AlignmentType.RIGHT, size: 24 }),
+        createCaptionParagraph("APPENDIX-A", { alignment: AlignmentType.RIGHT, size: 24, keepNext: true }),
         // ESS: each stage has its own title, as in the lab's reports
-        ...((perTest || byBatch) && !free.length ? [] : [photosTitle(`${(content?.title || testTitle(comprehensiveData?.currentTest_testName)).toUpperCase()} TEST PHOTOS`.trim())]),
+        ...((perTest || byBatch) && !free.length ? [] : photosTitle(`${(content?.title || testTitle(comprehensiveData?.currentTest_testName)).toUpperCase()} TEST PHOTOS`.trim())),
       ]
     : [];
 
@@ -205,9 +201,9 @@ export const testPhotoParts = (comprehensiveData, reportConfig) => {
     const setupOnly = own.every((p) => p.phase === "setup");
     // a batch (or ESS stage) starts a new page, after the first
     const heading = batch
-      ? [photosTitle(setupOnly ? "TEST SETUP PHOTOS" : "TEST PHOTOS", stagesPrinted > 0), photosTitle(groupTitle(content, label).toUpperCase())]
+      ? [...photosTitle(setupOnly ? "TEST SETUP PHOTOS" : "TEST PHOTOS", stagesPrinted > 0), ...photosTitle(groupTitle(content, label).toUpperCase())]
       : perTest
-        ? [photosTitle(`${label.toUpperCase()} PHOTOS`, stagesPrinted > 0)]
+        ? photosTitle(`${label.toUpperCase()} PHOTOS`, stagesPrinted > 0)
         : [sampleHeading(label)];
     if (own.length) stagesPrinted += 1;
     parts.push({

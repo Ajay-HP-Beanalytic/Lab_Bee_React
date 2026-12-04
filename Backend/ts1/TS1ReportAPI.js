@@ -440,6 +440,18 @@ function ts1ReportAPIs(app) {
       docControl: (await require("./TS1ReportWorkflowAPI").getSettings()).docControl,
       signers: await draftSigners(row),
       saved: await savedProgress(row.id),
+      // the Word draft "Generate the draft" updates (same version) unless a new one is asked for
+      draft: await (async () => {
+        const flowApi = require("./TS1ReportWorkflowAPI");
+        const same = await flowApi.updatableDraft(row.id);
+        if (same) return { version: same.file.version, updatable: true };
+        const [f] = await query(
+          `SELECT f.version FROM ts1_report_files f JOIN ts1_report_workflow w ON w.id = f.workflow_id
+           WHERE w.test_detail_id = ? AND f.kind = 'draft' ORDER BY f.version DESC LIMIT 1`,
+          [row.id],
+        );
+        return f ? { version: f.version, updatable: false } : null;
+      })(),
     };
   }));
 
@@ -501,14 +513,32 @@ function ts1ReportAPIs(app) {
         )
       : [];
 
-    const [{ v }] = await query("SELECT COALESCE(MAX(version), 0) + 1 AS v FROM ts1_report_register WHERE test_detail_id = ?", [id]);
-    await query(
-      `INSERT INTO ts1_report_register
-         (test_detail_id, jc_number, test_name, report_number, ulr_number, report_type, test_code, issue_date, chambers, version, generated_by, content)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, row.jc_number, row.testName, reportNumber || null, String(b.ulrNumber || "").trim() || null, reportType,
-        String(b.testCode || "").trim() || null, issueDate, JSON.stringify(chambers), v, access.user.name, contentOf(b.content)],
-    );
+    // Not a new version (asked for, and the draft is still with the lab): the last record is updated
+    const flowApi = require("./TS1ReportWorkflowAPI");
+    const same = b.replace ? await flowApi.updatableDraft(id) : null;
+    const [lastRec] = same
+      ? await query("SELECT id, version FROM ts1_report_register WHERE test_detail_id = ? ORDER BY version DESC, id DESC LIMIT 1", [id])
+      : [];
+    const replace = !!(same && lastRec);
+    let v;
+    if (replace) {
+      v = lastRec.version;
+      await query(
+        `UPDATE ts1_report_register SET test_name = ?, report_number = ?, ulr_number = ?, report_type = ?, test_code = ?, issue_date = ?,
+           chambers = ?, generated_by = ?, generated_at = CURRENT_TIMESTAMP, content = ? WHERE id = ?`,
+        [row.testName, reportNumber || null, String(b.ulrNumber || "").trim() || null, reportType, String(b.testCode || "").trim() || null,
+          issueDate, JSON.stringify(chambers), access.user.name, contentOf(b.content), lastRec.id],
+      );
+    } else {
+      [{ v }] = await query("SELECT COALESCE(MAX(version), 0) + 1 AS v FROM ts1_report_register WHERE test_detail_id = ?", [id]);
+      await query(
+        `INSERT INTO ts1_report_register
+           (test_detail_id, jc_number, test_name, report_number, ulr_number, report_type, test_code, issue_date, chambers, version, generated_by, content)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, row.jc_number, row.testName, reportNumber || null, String(b.ulrNumber || "").trim() || null, reportType,
+          String(b.testCode || "").trim() || null, issueDate, JSON.stringify(chambers), v, access.user.name, contentOf(b.content)],
+      );
+    }
 
     // The report's test rows (several for ESS / batches): each gets the report number (and who
     // prepared it, when empty), so every row of a batch report shows it
@@ -534,11 +564,12 @@ function ts1ReportAPIs(app) {
     // The report's place in the workflow (first draft -> "Prepared"; after a return -> back to "Prepared")
     const flow = await require("./TS1ReportWorkflowAPI").noteDraft(req, {
       testDetailId: id, jcNumber: row.jc_number, testName: String(b.testName || row.testName || "").slice(0, 1000),
-      testIds, reportNumber: reportNumber || null, reportType,
+      testIds, reportNumber: reportNumber || null, reportType, replace,
     });
 
     return {
       version: v,
+      replaced: replace,
       stage: flow.stage,
       updated: Object.fromEntries(sets.map(([f, , to]) => [f, to])),
       warning: clash.length ? `Report number ${reportNumber} is also used for ${clash[0].testName || "a test"} of JC ${clash[0].jc_number}` : null,
