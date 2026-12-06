@@ -1,7 +1,8 @@
 // Job card allocation for TS1 and TS2: the owner (in charge) and supporting staff of
 // a job card, who is working / free, and the columns this needs.
 //
-// TS1: the Lab Manager or Administration assign a job card to anyone in TS1 Testing.
+// TS1: the person who creates a job card is its owner; the Lab Manager or Administration
+// change it (to anyone in TS1 Testing).
 // TS2: the Lab Manager(EMI), the Lab Incharge or Administration assign it to anyone
 // in TS2 Testing (the TS2 owner is the job card's "JC Incharge").
 // Anyone else with access can take a job card that has no owner yet; the owner (or an
@@ -18,6 +19,8 @@ const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => 
 
 const CLOSED = ["Close", "Closed"];
 const MAX_SUPPORT = 10;
+// NAS upload confirmed, or not needed for the test ("NA")
+const NAS_DONE = ["Yes", "NA"];
 
 // Where each lab keeps its job cards and tests
 const LABS = {
@@ -34,7 +37,7 @@ const LABS = {
       customer: "customer_name", email: "customer_email", phone: "customer_number", status: "jc_status", openDate: "jc_open_date",
       owner: "jc_owner", support: "jc_support_staff", assignedBy: "jc_owner_assigned_by", assignedAt: "jc_owner_assigned_at",
     },
-    tests: { table: "tests_details", jc: "jc_number", name: "testName", start: "startDate", end: "endDate", startedBy: "testStartedBy", endedBy: "testEndedBy", nas: true },
+    tests: { table: "tests_details", jc: "jc_number", name: "testName", category: "testCategory", start: "startDate", end: "endDate", startedBy: "testStartedBy", endedBy: "testEndedBy", nas: true },
   },
   ts2: {
     name: "TS2",
@@ -49,7 +52,7 @@ const LABS = {
       customer: "customerName", email: "customerEmail", phone: "customerNumber", status: "jcStatus", openDate: "jcOpenDate",
       owner: "jcIncharge", support: "jcSupportStaff", assignedBy: "jcOwnerAssignedBy", assignedAt: "jcOwnerAssignedAt",
     },
-    tests: { table: "emi_tests_details_table", jc: "jcNumber", name: "testName", start: "testStartDateTime", end: "testEndDateTime", startedBy: "testStartedBy", endedBy: "testEndedBy", nas: false },
+    tests: { table: "emi_tests_details_table", jc: "jcNumber", name: "testName", category: null, start: "testStartDateTime", end: "testEndDateTime", startedBy: "testStartedBy", endedBy: "testEndedBy", nas: false },
   },
 };
 
@@ -63,8 +66,8 @@ const COLUMNS = {
     ["jc_owner_assigned_at", "DATETIME NULL"],
   ],
   tests_details: [
-    ["photosOnNas", "VARCHAR(5) NULL"], // photos (test started by) on the BEA NAS: Yes / No
-    ["graphsOnNas", "VARCHAR(5) NULL"], // graphs (test ended by) on the BEA NAS: Yes / No
+    ["photosOnNas", "VARCHAR(5) NULL"], // photos (test started by) on the BEA NAS: Yes / No / NA
+    ["graphsOnNas", "VARCHAR(5) NULL"], // graphs (test ended by) on the BEA NAS: Yes / No / NA
   ],
   emi_jobcards: [
     ["jcSupportStaff", "TEXT NULL"],
@@ -104,6 +107,40 @@ async function ensureOwnerColumns() {
     adding = null;
   });
   return adding;
+}
+
+// Allocation settings (JC Settings -> Job card allocation), per lab:
+//  - occupied_at: running tests (started by the person) that make them Occupied
+//  - stale_days: an open job card with no test started / ended in this many days (and
+//    opened before that) is "stale" and not counted as anyone's workload
+//  - tests that need someone present the whole time (IP / water tests...): one of them
+//    running makes the person who started it Occupied. Kind "category" (a whole test
+//    category) or "test" (one test name).
+const DEFAULT_SETTINGS = { occupied_at: 3, stale_days: 60 };
+let settingsTablesReady = false;
+async function ensureAllocationTables() {
+  if (settingsTablesReady) return;
+  await query(`CREATE TABLE IF NOT EXISTS jc_allocation_settings (
+    lab VARCHAR(10) NOT NULL, setting VARCHAR(50) NOT NULL, value VARCHAR(100) NULL,
+    updated_by VARCHAR(255) NULL, updated_at DATETIME NULL, PRIMARY KEY (lab, setting))`);
+  await query(`CREATE TABLE IF NOT EXISTS jc_presence_tests (
+    id INT AUTO_INCREMENT PRIMARY KEY, lab VARCHAR(10) NOT NULL, kind VARCHAR(10) NOT NULL, name VARCHAR(255) NOT NULL,
+    updated_by VARCHAR(255) NULL, updated_at DATETIME NULL, UNIQUE KEY uq_presence (lab, kind, name))`);
+  settingsTablesReady = true;
+}
+const keyOf = (v) => String(v || "").trim().toUpperCase().replace(/\s+/g, " ");
+
+async function allocationSettings(labKey) {
+  await ensureAllocationTables();
+  const out = { ...DEFAULT_SETTINGS };
+  for (const r of await query("SELECT setting, value FROM jc_allocation_settings WHERE lab = ?", [labKey])) {
+    const n = parseInt(r.value, 10);
+    if (r.setting in out && n > 0) out[r.setting] = n;
+  }
+  const presence = await query("SELECT kind, name FROM jc_presence_tests WHERE lab = ?", [labKey]);
+  out.presenceCategories = presence.filter((p) => p.kind === "category").map((p) => p.name);
+  out.presenceTests = presence.filter((p) => p.kind === "test").map((p) => p.name);
+  return out;
 }
 
 const splitNames = (v) =>
@@ -171,8 +208,11 @@ async function setOwner(req) {
 
   const assignerText = lab === LABS.ts1 ? "the Lab Manager or Administration" : "the Lab Manager, the Lab Incharge or Administration";
   if (!canAssign) {
-    // Others may only take a job card with no owner yet, and then (as its owner) set its supporting staff
-    if (ownerChanged && !(owner === me.user.name && !oldOwner)) {
+    // TS1: the person who creates a job card is its owner, and only the Lab Manager or
+    // Administration change it. TS2: others may take a job card with no owner yet.
+    // Either way the owner sets the supporting staff.
+    const mayTake = lab !== LABS.ts1 && owner === me.user.name && !oldOwner;
+    if (ownerChanged && !mayTake) {
       throw fail(403, oldOwner ? `Only ${assignerText} can change the owner (${oldOwner})` : `Only ${assignerText} can assign a job card to someone else`);
     }
     if (supportChanged && owner !== me.user.name) throw fail(403, `Only the job card owner or ${assignerText} can change the supporting staff`);
@@ -239,6 +279,12 @@ async function board(req) {
   const c = lab.jc;
   const t = lab.tests;
   const now = dayjs();
+  const labKey = lab === LABS.ts2 ? "ts2" : "ts1";
+  const settings = await allocationSettings(labKey);
+  const presenceCats = new Set(settings.presenceCategories.map(keyOf));
+  const presenceNames = new Set(settings.presenceTests.map(keyOf));
+  const needsPresence = (x) => presenceNames.has(keyOf(x.testName)) || (!!x.testCategory && presenceCats.has(keyOf(x.testCategory)));
+  const staleSince = now.subtract(settings.stale_days, "day");
 
   const cols = `${c.id} AS id, ${c.number} AS jcNumber, ${c.company} AS company, ${c.customer} AS customer, ${c.email} AS email,
             ${c.phone} AS phone, ${c.status} AS status, ${c.openDate} AS openDate, ${c.owner} AS owner, ${c.support} AS support,
@@ -266,7 +312,7 @@ async function board(req) {
   const numbers = jobcards.map((j) => j.jcNumber);
   const tests = numbers.length
     ? await query(
-        `SELECT ${t.jc} AS jcNumber, ${t.name} AS testName, ${t.start} AS startDate, ${t.end} AS endDate,
+        `SELECT ${t.jc} AS jcNumber, ${t.name} AS testName, ${t.category ? `${t.category} AS testCategory,` : ""} ${t.start} AS startDate, ${t.end} AS endDate,
                 ${t.startedBy} AS startedBy, ${t.endedBy} AS endedBy ${t.nas ? ", photosOnNas, graphsOnNas" : ""}
          FROM ${t.table} WHERE ${t.jc} IN (?) AND TRIM(IFNULL(${t.name}, '')) <> ''`,
         [numbers],
@@ -280,6 +326,15 @@ async function board(req) {
   const allRows = jobcards.map((j) => {
     const list = byJc.get(j.jcNumber) || [];
     const done = list.filter(ended).length;
+    const closed = CLOSED.includes(j.status);
+    // Stale: opened before the stale period and no test started / ended in it
+    const lastActivity = list
+      .flatMap((x) => [x.startDate, x.endDate])
+      .filter((d) => d && !dayjs(d).isAfter(now))
+      .reduce((m, d) => (!m || dayjs(d).isAfter(m) ? dayjs(d) : m), null);
+    const stale =
+      !closed && !!j.openDate && dayjs(j.openDate).isBefore(staleSince) && (!lastActivity || lastActivity.isBefore(staleSince));
+    const testCompleted = j.status === "Test Completed";
     return {
       id: j.id,
       jcNumber: j.jcNumber,
@@ -300,35 +355,50 @@ async function board(req) {
       runningTests: list.filter(running).map((x) => x.testName),
       notStarted: list.filter((x) => !x.startDate).length,
       // tests started / ended without the NAS upload confirmed (TS1)
-      nasPending: t.nas ? list.filter((x) => (x.startDate && x.photosOnNas !== "Yes") || (ended(x) && x.graphsOnNas !== "Yes")).length : 0,
+      nasPending: t.nas ? list.filter((x) => (x.startDate && !NAS_DONE.includes(x.photosOnNas)) || (ended(x) && !NAS_DONE.includes(x.graphsOnNas))).length : 0,
       readyToClose: list.length > 0 && done === list.length,
-      closed: CLOSED.includes(j.status),
+      closed,
+      stale,
+      lastActivity: lastActivity ? lastActivity.toDate() : null,
+      // counted as someone's workload: open, not at Test Completed (reports only), not stale
+      active: !closed && !testCompleted && !stale,
     };
   });
   const listedNumbers = new Set(listed.map((j) => j.jcNumber));
   const tableRows = allRows.filter((r) => listedNumbers.has(r.jcNumber));
-  const rows = allRows.filter((r) => !r.closed); // the workload: open job cards only
+  const openRows = allRows.filter((r) => !r.closed);
+  const rows = openRows.filter((r) => r.active); // the workload
+  const openNumbers = new Set(openRows.map((r) => r.jcNumber));
+  // running tests on open job cards (a test with no end date stays running)
+  const runningTests = tests.filter((x) => openNumbers.has(x.jcNumber) && running(x));
 
-  // Who is working: running tests they started or on job cards they own / support
+  // A person's load today: the running tests they started. Occupied at "occupied_at" or
+  // more, or with a running test that needs someone present; 1 or more: moderately
+  // loaded; none: free (with the job cards they own / support shown as a note).
   const people = (await labPeople(lab)).map((p) => {
     const owned = rows.filter((r) => r.owner === p.name);
     const supporting = rows.filter((r) => r.supportStaff.includes(p.name));
-    const startedRunning = tests.filter((x) => running(x) && x.startedBy === p.name).length;
-    const onMine = [...owned, ...supporting].reduce((s, r) => s + r.running, 0);
-    const testsRunning = Math.max(startedRunning, onMine);
-    const state = testsRunning > 0 ? "Testing now" : owned.length + supporting.length > 0 ? "Has job cards" : "Free";
+    const mineRunning = runningTests.filter((x) => x.startedBy === p.name);
+    const presence = mineRunning.filter(needsPresence);
+    const state =
+      mineRunning.length >= settings.occupied_at || presence.length ? "Occupied" : mineRunning.length ? "Moderately loaded" : "Free";
     return {
       name: p.name,
       role: p.role,
       state,
       owned: owned.length,
       supporting: supporting.length,
-      testsRunning,
+      jobcardCount: owned.length + supporting.length,
+      testsRunning: mineRunning.length,
+      runningTests: mineRunning.map((x) => `${x.testName} (${x.jcNumber})${needsPresence(x) ? " - needs presence" : ""}`),
+      presenceRunning: presence.length,
       jobcards: [...owned.map((r) => `${r.jcNumber} (owner)`), ...supporting.map((r) => r.jcNumber)],
     };
   });
-  const order = { "Free": 0, "Has job cards": 1, "Testing now": 2 };
-  people.sort((a, b) => order[a.state] - order[b.state] || a.owned + a.supporting - (b.owned + b.supporting) || a.name.localeCompare(b.name));
+  const order = { "Free": 0, "Moderately loaded": 1, "Occupied": 2 };
+  people.sort(
+    (a, b) => order[a.state] - order[b.state] || a.testsRunning - b.testsRunning || a.jobcardCount - b.jobcardCount || a.name.localeCompare(b.name),
+  );
 
   const mine = rows.filter((r) => r.owner === name || r.supportStaff.includes(name));
   return {
@@ -336,16 +406,20 @@ async function board(req) {
     me: name,
     canAssign: canAssignOf(me, lab),
     nas: t.nas,
+    settings: { occupiedAt: settings.occupied_at, staleDays: settings.stale_days },
+    canEditSettings: canEditSettings(me, lab),
     kpis: {
       open: rows.length,
       unassigned: rows.filter((r) => !r.owner).length,
-      running_tests: rows.reduce((s, r) => s + r.running, 0),
+      stale: openRows.filter((r) => r.stale).length,
+      test_completed: openRows.filter((r) => r.status === "Test Completed").length,
+      running_tests: runningTests.length,
       ready_to_close: rows.filter((r) => r.readyToClose).length,
       over_30_days: rows.filter((r) => (r.days ?? 0) > 30).length,
       people: people.length,
       free: people.filter((p) => p.state === "Free").length,
-      testing_now: people.filter((p) => p.state === "Testing now").length,
-      with_jobcards: people.filter((p) => p.state === "Has job cards").length,
+      moderately_loaded: people.filter((p) => p.state === "Moderately loaded").length,
+      occupied: people.filter((p) => p.state === "Occupied").length,
       my_owned: mine.filter((r) => r.owner === name).length,
       my_support: mine.filter((r) => r.owner !== name).length,
       my_nas_pending: mine.reduce((s, r) => s + r.nasPending, 0),
@@ -359,6 +433,107 @@ async function board(req) {
         String(b.jcNumber).localeCompare(String(a.jcNumber), undefined, { numeric: true }),
     ),
   };
+}
+
+// JC Settings -> Job card allocation: the numbers and every test (by category) with its
+// "needs someone present" switch. Changed by the lab's Lab Manager or Administration.
+const canEditSettings = (me, lab) => !!me.isAdmin || (lab === LABS.ts1 ? me.role === "Lab Manager" : lab.assigners.includes(me.role));
+
+async function getSettings(req) {
+  const lab = labOf(req);
+  const me = await labUser(req, lab);
+  const labKey = lab === LABS.ts2 ? "ts2" : "ts1";
+  const s = await allocationSettings(labKey);
+  // the tests: TS1 from the test / chamber mapping, TS2 from the tests used on its job cards
+  const groups = new Map();
+  const addTest = (category, name) => {
+    const cat = String(category || "").trim() || "Other tests";
+    const n = String(name || "").trim();
+    if (!groups.has(cat)) groups.set(cat, new Set());
+    if (n) groups.get(cat).add(n);
+  };
+  if (lab === LABS.ts1) {
+    for (const m of await query("SELECT test_category, mapped_testname_and_chamber AS j FROM test_and_chamber_mapping_table")) {
+      let j = m.j;
+      if (typeof j === "string") {
+        try {
+          j = JSON.parse(j);
+        } catch {
+          j = null;
+        }
+      }
+      addTest(m.test_category, null);
+      for (const n of j?.testName || []) addTest(m.test_category, n);
+    }
+  } else {
+    // TS2: no categories (a test is under many standards): the TS2 test names, and the
+    // names typed on TS2 job cards
+    for (const r of await query("SELECT DISTINCT TRIM(test_name) AS n FROM emi_test_names_table WHERE TRIM(IFNULL(test_name, '')) <> ''")) addTest("TS2 tests", r.n);
+    for (const r of await query("SELECT DISTINCT TRIM(testName) AS n FROM emi_tests_details_table WHERE TRIM(IFNULL(testName, '')) <> ''")) {
+      if (![...(groups.get("TS2 tests") || [])].some((n) => keyOf(n) === keyOf(r.n))) addTest("TS2 tests", r.n);
+    }
+  }
+  // switched-on names no longer in the lists stay visible (so they can be turned off)
+  const known = new Set([...groups.values()].flatMap((g) => [...g]).map(keyOf));
+  for (const n of s.presenceTests) if (!known.has(keyOf(n))) addTest("Other tests", n);
+  for (const c of s.presenceCategories) if (![...groups.keys()].some((g) => keyOf(g) === keyOf(c))) addTest(c, null);
+  const cats = new Set(s.presenceCategories.map(keyOf));
+  const names = new Set(s.presenceTests.map(keyOf));
+  return {
+    lab: lab.name,
+    flat: lab !== LABS.ts1, // one list of tests, no categories
+    canEdit: canEditSettings(me, lab),
+    occupiedAt: s.occupied_at,
+    staleDays: s.stale_days,
+    categories: [...groups.entries()]
+      .sort(([a], [b]) => (a === "Other tests") - (b === "Other tests") || a.localeCompare(b))
+      .map(([category, set]) => ({
+        category,
+        needsPresence: cats.has(keyOf(category)),
+        tests: [...set].sort((a, b) => a.localeCompare(b)).map((name) => ({ name, needsPresence: names.has(keyOf(name)) })),
+      })),
+  };
+}
+
+// PUT { occupiedAt, staleDays, presenceCategories: [..], presenceTests: [..] }
+async function saveSettings(req) {
+  const lab = labOf(req);
+  const me = await labUser(req, lab);
+  if (!canEditSettings(me, lab)) throw fail(403, "Only the Lab Manager or Administration can change these settings");
+  await ensureAllocationTables();
+  const labKey = lab === LABS.ts2 ? "ts2" : "ts1";
+  const b = req.body || {};
+  const num = (v, lo, hi, label) => {
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < lo || n > hi) throw fail(400, `${label} must be a whole number from ${lo} to ${hi}`);
+    return n;
+  };
+  const occupiedAt = num(b.occupiedAt, 1, 50, "Tests for Occupied");
+  const staleDays = num(b.staleDays, 7, 3650, "Days for stale");
+  const clean = (list) => [...new Map((Array.isArray(list) ? list : []).map((n) => String(n || "").trim().slice(0, 255)).filter(Boolean).map((n) => [keyOf(n), n])).values()];
+  const cats = clean(b.presenceCategories);
+  const tests = clean(b.presenceTests);
+  const conn = await db.promise().getConnection();
+  try {
+    await conn.beginTransaction();
+    for (const [setting, value] of [["occupied_at", occupiedAt], ["stale_days", staleDays]]) {
+      await conn.query(
+        `INSERT INTO jc_allocation_settings (lab, setting, value, updated_by, updated_at) VALUES (?, ?, ?, ?, NOW())
+         ON DUPLICATE KEY UPDATE value = VALUES(value), updated_by = VALUES(updated_by), updated_at = NOW()`,
+        [labKey, setting, String(value), me.user.name],
+      );
+    }
+    await conn.query("DELETE FROM jc_presence_tests WHERE lab = ?", [labKey]);
+    const rows = [...cats.map((n) => [labKey, "category", n, me.user.name]), ...tests.map((n) => [labKey, "test", n, me.user.name])];
+    if (rows.length) await conn.query("INSERT INTO jc_presence_tests (lab, kind, name, updated_by, updated_at) VALUES ?", [rows.map((r) => [...r, new Date()])]);
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  return { saved: true };
 }
 
 const handle = (fn) => async (req, res) => {
@@ -376,6 +551,8 @@ function jobcardOwnerAPIs(app) {
   app.get("/api/jc-allocation/:lab/options", handle(ownerOptions));
   app.put("/api/jc-allocation/:lab/owner", handle(setOwner));
   app.get("/api/jc-allocation/:lab/board", handle(board));
+  app.get("/api/jc-allocation/:lab/settings", handle(getSettings));
+  app.put("/api/jc-allocation/:lab/settings", handle(saveSettings));
   // TS1 job card form (earlier paths)
   app.get("/api/ts1/jobcards/owner-options", (req, res, next) => ((req.params.lab = "ts1"), handle(ownerOptions)(req, res, next)));
   app.put("/api/ts1/jobcards/owner", (req, res, next) => ((req.params.lab = "ts1"), handle(setOwner)(req, res, next)));

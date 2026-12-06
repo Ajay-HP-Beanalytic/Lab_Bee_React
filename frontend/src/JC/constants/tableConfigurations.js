@@ -196,18 +196,18 @@ export const TEST_PERFORMED_TABLE_COLUMNS = [
     options: [],
   },
   { id: "remarks", label: "Remarks", type: "textField", width: "250px" },
-  // Confirmations that the test's files are on the BEA NAS network
+  // Confirmations that the test's files are on the BEA NAS network (Yes / No / NA = not needed)
   {
     id: "photosOnNas",
     label: "Test Photos on BEA NAS? (Test started by)",
     type: "yesNo",
-    width: "170px",
+    width: "220px",
   },
   {
     id: "graphsOnNas",
     label: "Test Graphs or Test End photos on BEA NAS? (Test ended by)",
     type: "yesNo",
-    width: "170px",
+    width: "220px",
   },
   {
     id: "testReviewedBy",

@@ -24,7 +24,7 @@ import DragIndicatorIcon from "@mui/icons-material/DragIndicator";
 import { toast } from "react-toastify";
 import { errorText } from "./reportWorkflow";
 import { PHASES, deletePhoto, listPhotos, photoThumb, preparePhoto, reorderPhotos, updatePhoto, uploadPhotos } from "./reportPhotos";
-import { FAMILIES, photoModeOf, placesOffered, placesShown, samplesOf } from "../../Reports/reportLayouts";
+import { FAMILIES, batchOfGroup, groupTitle, photoModeOf, placesOffered, placesShown, samplesOf } from "../../Reports/reportLayouts";
 import SectionCard from "../../components/ReportConfig/SectionCard";
 
 function Thumb({ id }) {
@@ -196,6 +196,12 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
   };
   const renameSample = async (from, to) => {
     const name = to.trim();
+    // a batch keeps its group (its test row); only its printed title changes
+    const batchId = batchOfGroup(from);
+    if (batchId != null) {
+      if (name && name !== groupTitle(content, from)) onContent({ batchTitles: { ...(content?.batchTitles || {}), [batchId]: name } });
+      return;
+    }
     if (!name || samples.includes(name)) return;
     const { [from]: places, ...otherPlaces } = content?.photoPlaces || {};
     onContent({ photoSamples: samples.map((s) => (s === from ? name : s)), ...(places ? { photoPlaces: { ...otherPlaces, [name]: places } } : {}) });
@@ -412,8 +418,14 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
               key={s}
               title={
                 <SaveField
-                  label={perTest ? "Test stage (prints with PHOTOS after it)" : "Sample / batch heading"}
-                  value={s}
+                  label={
+                    batchOfGroup(s) != null
+                      ? "Batch heading (prints under TEST SETUP PHOTOS)"
+                      : perTest
+                        ? "Test stage (prints with PHOTOS after it)"
+                        : "Sample / batch heading"
+                  }
+                  value={groupTitle(content, s)}
                   onSave={(v) => renameSample(s, v)}
                   sx={{ maxWidth: 420, "& input": { fontWeight: 600 } }}
                 />
@@ -426,7 +438,13 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
                   <IconButton size="small" disabled={i === samples.length - 1} onClick={() => moveSample(i, 1)} title="Move down">
                     <ArrowDownwardIcon fontSize="small" />
                   </IconButton>
-                  <IconButton size="small" color="error" onClick={() => removeSample(s)} title="Remove">
+                  <IconButton
+                    size="small"
+                    color="error"
+                    disabled={batchOfGroup(s) != null}
+                    onClick={() => removeSample(s)}
+                    title={batchOfGroup(s) != null ? "A batch of Table 03: remove its row there" : "Remove"}
+                  >
                     <DeleteIcon fontSize="small" />
                   </IconButton>
                 </>

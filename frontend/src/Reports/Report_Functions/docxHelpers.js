@@ -14,7 +14,10 @@ import {
   BorderStyle,
   ImageRun,
   PageBreak,
+  LineRuleType,
 } from "docx";
+import { boldParts, stripBold } from "../../functions/boldText";
+import { richBlocks } from "../../functions/richText";
 
 /**
  * Creates a TextRun with default styling
@@ -84,6 +87,7 @@ export const fitInBox = (size, maxW, maxH) => {
 export const createCaptionParagraph = (text, options = {}) => {
   return new Paragraph({
     alignment: options.alignment || AlignmentType.LEFT,
+    ...(options.keepNext ? { keepNext: true } : {}),
     spacing: {
       before: options.before || 100,
       after: options.after || 100,
@@ -117,6 +121,7 @@ export const createParagraph = (text, options = {}) => {
   return new Paragraph({
     alignment: options.alignment || AlignmentType.LEFT,
     spacing: options.spacing || {},
+    ...(options.keepNext ? { keepNext: true } : {}),
     children: texts.map((t) =>
       createTextRun(t, {
         bold: options.bold,
@@ -127,6 +132,79 @@ export const createParagraph = (text, options = {}) => {
     ),
   });
 };
+
+/**
+ * A paragraph whose words between ** and ** are bold (observations typed with the B button)
+ * @param {string} text - Text with **bold** marks
+ * @param {object} options - alignment, size, font, color, spacing
+ * @returns {Paragraph}
+ */
+export const createBoldMarkedParagraph = (text, options = {}) => {
+  const parts = boldParts(text);
+  return new Paragraph({
+    alignment: options.alignment || AlignmentType.LEFT,
+    spacing: options.spacing || {},
+    children: (parts.length ? parts : [{ text: "", bold: false }]).map((p) =>
+      createTextRun(p.text, { bold: p.bold, size: options.size, font: options.font, color: options.color })
+    ),
+  });
+};
+
+/**
+ * Paragraphs of formatted text (observations written in the rich text editor, or older
+ * plain text): bold, italic, underline, and lists with "•" / "1." in front.
+ * @param {string} value - HTML from the editor, or plain text
+ * @param {object} options - alignment, size, font, color
+ * @returns {Paragraph[]} (one empty paragraph when there is no text)
+ */
+export const createRichParagraphs = (value, options = {}) => {
+  const blocks = richBlocks(value);
+  const run = (r) =>
+    r.break
+      ? new TextRun({ break: 1 })
+      : new TextRun({
+          text: r.text,
+          bold: !!r.bold,
+          italics: !!r.italic,
+          ...(r.underline ? { underline: {} } : {}),
+          size: options.size || 22,
+          font: options.font || "Calibri",
+          color: options.color || "000000",
+        });
+  if (!blocks.length) return [createParagraph(options.empty ?? "", { alignment: options.alignment, keepNext: options.keepNext })];
+  return blocks.map(
+    (b) =>
+      new Paragraph({
+        // list items are left aligned with their marker, so they read as a list
+        alignment: b.list ? AlignmentType.LEFT : options.alignment || AlignmentType.LEFT,
+        ...(options.keepNext ? { keepNext: true } : {}),
+        ...(b.list ? { indent: { left: 240 + (b.level || 0) * 240, hanging: 200 } } : {}),
+        children: [
+          ...(b.list ? [createTextRun(b.list === "bullet" ? "•  " : `${b.number}.  `, options)] : []),
+          ...b.runs.map(run),
+        ],
+      })
+  );
+};
+
+/** A table cell with formatted text, centered ("N/A" when empty) */
+export const createRichCell = (value, options = {}) =>
+  createTableCell(createRichParagraphs(value, { alignment: AlignmentType.CENTER, empty: "N/A", keepNext: options.keepNext }), {
+    ...options,
+    alignment: AlignmentType.CENTER,
+  });
+
+/**
+ * A centered data cell whose **bold** marked words are bold ("N/A" when empty)
+ * @param {string} text - Cell text with **bold** marks
+ * @param {object} options - Cell options (width...)
+ * @returns {TableCell}
+ */
+export const createBoldMarkedCell = (text, options = {}) =>
+  createTableCell([createBoldMarkedParagraph(stripBold(text).trim() ? text : "N/A", { alignment: AlignmentType.CENTER })], {
+    ...options,
+    alignment: AlignmentType.CENTER,
+  });
 
 /**
  * Creates a table cell with common styling
@@ -178,6 +256,7 @@ export const createTableCell = (content, options = {}) => {
     cellConfig.children = [
       createParagraph(content, {
         alignment: options.alignment || AlignmentType.LEFT,
+        keepNext: options.keepNext,
         bold: options.bold,
         size: options.size,
         font: options.font,
@@ -303,6 +382,8 @@ export const createTableHeadingParagraph = (text, options = {}) => {
       after: options.after || 100,
     },
     alignment: options.alignment || AlignmentType.CENTER,
+    // with its table: never alone at the bottom of a page
+    keepNext: true,
   });
 };
 
@@ -570,9 +651,16 @@ export const tableNumbering = () => {
   };
 };
 
-/** A page break, marked so that a page break right before a new section can be left out */
+/**
+ * A page break, marked so that a page break right before a new section can be left out. Its line
+ * is only 1 pt high: a full page still has room for it, so it never spills onto the next page by
+ * itself (which would leave an empty page, the break then moving the text one page further).
+ */
 export const pageBreakParagraph = () => {
-  const p = new Paragraph({ children: [new PageBreak()] });
+  const p = new Paragraph({
+    spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT },
+    children: [new PageBreak(), new TextRun({ text: "", size: 2 })],
+  });
   p.lbPageBreak = true;
   return p;
 };

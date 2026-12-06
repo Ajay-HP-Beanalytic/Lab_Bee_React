@@ -123,13 +123,27 @@ const toDataUrl = (blob) =>
     r.readAsDataURL(blob);
   });
 
-/** The report's photos with their image data, for the report generator */
+/**
+ * The report's photos with their image data, for the report generator: downloaded 6 at a time
+ * (a report of hundreds of photos and documents doesn't open hundreds of requests at once), and
+ * kept for the next draft / preview
+ */
 export async function loadReportPhotos(testDetailId) {
   const photos = await listPhotos(testDetailId);
-  return Promise.all(
-    photos.map(async (p) => {
-      if (!dataUrls.has(p.id)) dataUrls.set(p.id, blobOf(p.id).then(toDataUrl));
-      return { ...p, dataUrl: await dataUrls.get(p.id) };
-    })
-  );
+  const out = new Array(photos.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < photos.length) {
+      const i = next++;
+      const p = photos[i];
+      if (!dataUrls.has(p.id)) {
+        const loading = blobOf(p.id).then(toDataUrl);
+        dataUrls.set(p.id, loading);
+        loading.catch(() => dataUrls.delete(p.id)); // tried again next time
+      }
+      out[i] = { ...p, dataUrl: await dataUrls.get(p.id) };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, photos.length) }, worker));
+  return out;
 }

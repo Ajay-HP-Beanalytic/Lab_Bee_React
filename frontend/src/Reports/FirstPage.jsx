@@ -13,14 +13,6 @@ import {
   VerticalAlign,
   WidthType,
 } from "docx";
-import {
-  authorizedByDesignation,
-  authorizedByName,
-  preparedByDesignation,
-  preparedByName,
-  reviewedByDesignation,
-  reviewedByName,
-} from "./reportConstants";
 import { testTitle } from "./reportLayouts";
 import {
   createTextRun,
@@ -45,8 +37,10 @@ import {
 const marker = (word) => new TextRun({ text: word, color: "FFFFFF", size: 2, font: "Calibri" });
 
 // First page sizes (half points): title 20 pt, "Submitted to" 14, company 18 (capitals),
-// address 14, issue date 12, signatures 12 - all Calibri
-const SIZE = { title: 40, submittedTo: 28, company: 36, address: 28, issueDate: 24, signature: 24 };
+// address 16, issue date 11, signatures 12 - all Calibri
+// sizes (half points) and colours of the lab's reports
+const SIZE = { title: 40, submittedTo: 28, company: 36, address: 32, issueDate: 22, signature: 24 };
+const COMPANY_COLOR = "17365D";
 
 // "Prepared By" heading, with the place for the signature under it
 const signatureCell = (label, slot, alignment, width) =>
@@ -81,6 +75,10 @@ const issueDateBlock = (reportConfig) => [
 ];
 
 export const createFirstPage = (comprehensiveData, reportConfig) => {
+  // Draft names and designations: worked out on the server from Reports > Settings >
+  // Signatories (Prepared / Reviewed: the test row's person when on the list, else the slot's
+  // default; Authorized: the default). The final puts the people picked at issue in their place.
+  const signer = (slot) => ({ name: "", designation: "", ...(reportConfig?.signers?.[slot] || {}) });
   // const addressLines = (comprehensiveData?.companyAddress ?? "N/A").split(
   //   /,\s*/
   // );
@@ -162,7 +160,7 @@ export const createFirstPage = (comprehensiveData, reportConfig) => {
       alignment: AlignmentType.CENTER,
       bold: true,
       size: SIZE.company,
-      color: "1f497d",
+      color: COMPANY_COLOR,
       font: "Calibri",
       spacing: {
         after: 300,
@@ -212,7 +210,7 @@ export const createFirstPage = (comprehensiveData, reportConfig) => {
       alignment: AlignmentType.CENTER,
       bold: true,
       size: SIZE.address,
-      color: "1f497d",
+      color: COMPANY_COLOR,
       font: "Calibri",
       spacing: { after: 500 },
     }),
@@ -248,18 +246,18 @@ export const createFirstPage = (comprehensiveData, reportConfig) => {
         // Row 2: Names
         new TableRow({
           children: [
-            markedCell("LBNAMEPREPARED", comprehensiveData?.currentTest_preparedBy || preparedByName, AlignmentType.CENTER, 3295, 100),
-            markedCell("LBNAMEREVIEWED", comprehensiveData?.currentTest_testReviewedBy || reviewedByName, AlignmentType.CENTER, 3295, 100),
-            markedCell("LBNAMEAUTHORIZED", authorizedByName, AlignmentType.CENTER, 3396, 100),
+            markedCell("LBNAMEPREPARED", signer("prepared").name, AlignmentType.CENTER, 3295, 100),
+            markedCell("LBNAMEREVIEWED", signer("reviewed").name, AlignmentType.CENTER, 3295, 100),
+            markedCell("LBNAMEAUTHORIZED", signer("authorized").name, AlignmentType.CENTER, 3396, 100),
           ],
         }),
 
-        // Row 3: Designations
+        // Row 3: Designations (each person's own, from the Signatories list)
         new TableRow({
           children: [
-            markedCell("LBDESGPREPARED", preparedByDesignation || "", AlignmentType.CENTER, 3295, 40),
-            markedCell("LBDESGREVIEWED", reviewedByDesignation || "", AlignmentType.CENTER, 3295, 40),
-            markedCell("LBDESGAUTHORIZED", authorizedByDesignation || "", AlignmentType.CENTER, 3396, 40),
+            markedCell("LBDESGPREPARED", signer("prepared").designation, AlignmentType.CENTER, 3295, 40),
+            markedCell("LBDESGREVIEWED", signer("reviewed").designation, AlignmentType.CENTER, 3295, 40),
+            markedCell("LBDESGAUTHORIZED", signer("authorized").designation, AlignmentType.CENTER, 3396, 40),
           ],
         }),
       ],

@@ -24,7 +24,7 @@ const STEPS = [
   {
     stage: "tests",
     title: "Step 1 - Tests completed",
-    who: "job card owner or Lab Manager",
+    who: "any test engineer, the job card owner or the Lab Manager",
     status: "Test Completed",
     note: "Then Reports & Scrutiny and Accounts add the report details as before.",
   },
@@ -38,8 +38,8 @@ const STEPS = [
 ];
 
 /**
- * The job card checklist in two steps: step 1 before the job card owner (or the Lab
- * Manager) marks it Test Completed, step 2 before the Lab Manager closes it. Items are
+ * The job card checklist in two steps: step 1 before a test engineer (or the job card
+ * owner / Lab Manager) marks it Test Completed, step 2 before the Lab Manager closes it. Items are
  * worked out by Lab Bee (automatic), ticked by hand, or done by the status change itself.
  */
 export default function JCChecklistPanel({ data, jcNumber, onChanged }) {
@@ -80,6 +80,7 @@ export default function JCChecklistPanel({ data, jcNumber, onChanged }) {
             ) : (
               <Chip size="small" variant="outlined" label={`Ticked by: ${item.whoText}`} />
             )}
+            {!item.required && <Chip size="small" variant="outlined" label="Optional" />}
           </Stack>
           {item.help && (
             <Typography variant="caption" color="text.secondary" component="div">

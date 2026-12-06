@@ -9,6 +9,7 @@ import {
   Paragraph,
   Table,
   TableCell,
+  TableLayoutType,
   TableRow,
   TextRun,
   VerticalAlign,
@@ -39,17 +40,24 @@ const draftWatermark = () => {
   return ImportedXmlComponent.fromXmlString(xml).root[0];
 };
 
-// The header box is as wide as the footer's box (BOX_WIDTHS) and centred like it, so the two line
-// up. Columns: lab logo | TEST REPORT, test code, report no., ULR | NABL + ILAC mark (kept narrow:
+// The header box, in twips (Word lays a header table out by these, not by a percentage). On a
+// portrait page it is as wide as the footer's box (BOX_WIDTHS, 10890 twips) and centred like it,
+// so the two line up: 452 twips past the text on each side. On a landscape page it reaches the
+// same distance past the (wider) text: the logo and NABL columns keep their size and the middle
+// one takes the rest.
+// Columns: lab logo | TEST REPORT, test code, report no., ULR | NABL + ILAC mark (kept narrow:
 // the mark is put in at its size by Backend/ts1/reportFinalize.js, NABL_MARK_BOX there).
+// A portrait run of pages and a landscape run each have their header (MainReportDocument).
 const HEADER_WIDTHS = [2900, 5840, 2150];
+const LANDSCAPE_HEADER_WIDTHS = [2900, 5840 + (16838 - 11906), 2150]; // landscape text is 4932 twips wider
 
 const headerCell = (children, width, rowSpan) =>
   new TableCell({
     width: { size: width, type: WidthType.DXA },
     ...(rowSpan ? { rowSpan } : {}),
     verticalAlign: VerticalAlign.CENTER,
-    margins: rowSpan ? { top: 0, bottom: 0, left: 40, right: 40 } : { top: 10, bottom: 10, left: 40, right: 40 },
+    // TEST REPORT / TEST CODE / TEST REPORT NO rows: 2 pt above and below the text
+    margins: rowSpan ? { top: 0, bottom: 0, left: 40, right: 40 } : { top: 40, bottom: 40, left: 40, right: 40 },
     children, // paragraphs
   });
 
@@ -66,9 +74,11 @@ const headerLine = (children) => new Paragraph({ alignment: AlignmentType.CENTER
  * @param {string} testReportNumber
  * @param {string} ulrNumber
  * @param {boolean} draft
+ * @param {boolean} [landscape] - for landscape pages: wider
  */
-export const createHeader = (isNABL, beaLogoBase64, testCode = "", testReportNumber = "", ulrNumber = "", draft = false) => {
-  const [left, middle, right] = HEADER_WIDTHS;
+export const createHeader = (isNABL, beaLogoBase64, testCode = "", testReportNumber = "", ulrNumber = "", draft = false, landscape = false) => {
+  const widths = landscape ? LANDSCAPE_HEADER_WIDTHS : HEADER_WIDTHS;
+  const [left, middle, right] = widths;
   const logo = beaLogoBase64
     ? [new ImageRun({ data: beaLogoBase64, transformation: fitInBox(imageSizeOfDataUrl(beaLogoBase64), 180, 85) })]
     : [new TextRun({ text: "" })];
@@ -80,8 +90,9 @@ export const createHeader = (isNABL, beaLogoBase64, testCode = "", testReportNum
   if (isNABL && ulrNumber) reportLines.push(headerLine([run(`ULR NO: ${String(ulrNumber).toUpperCase()}`, "FF0000", true)]));
 
   const table = new Table({
-    width: { size: left + middle + right, type: WidthType.DXA },
-    columnWidths: HEADER_WIDTHS,
+    width: { size: widths.reduce((a, b) => a + b, 0), type: WidthType.DXA },
+    columnWidths: widths,
+    layout: TableLayoutType.FIXED,
     alignment: AlignmentType.CENTER,
     rows: [
       new TableRow({

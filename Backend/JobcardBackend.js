@@ -7,7 +7,7 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 require("dotenv").config(); // Ensure .env is loaded
-const { saveRows, jobcardUser, checkCanEdit, canEditClosed, canReopenClosed } = require("./ts1/jobcardRows");
+const { saveRows, jobcardUser, checkCanEdit, canEditClosed, canReopenClosed, canSetAnyName } = require("./ts1/jobcardRows");
 
 // Attachments of a closed job card: only those who may edit a closed job card (jobcardRows.js)
 async function closedJobcardBlocked(req, jcNumber) {
@@ -225,7 +225,12 @@ function jobcardsAPIs(app, io, labbeeUsers) {
     ],
     async (req, res, next) => {
       try {
-        await jobcardUser(req);
+        const access = await jobcardUser(req);
+        // These old routes write "Test Started By" / "Test Ended By" without the rule that only
+        // the Lab Manager or Administration may change a saved name: only for them
+        if (req.method === "POST" && /^\/api\/testdetails(_sync)?$/i.test(req.baseUrl) && !canSetAnyName(access)) {
+          return res.status(403).json({ message: "Save the tests from the job card form." });
+        }
         next();
       } catch (err) {
         res.status(err.status || 500).json({ message: err.message });
@@ -236,6 +241,9 @@ function jobcardsAPIs(app, io, labbeeUsers) {
   ensureRowOrderColumns().catch((err) => console.error("row_order column error:", err));
   // Job card owner / supporting staff, my job cards and the NAS upload columns
   require("./ts1/JobcardOwnerAPI").jobcardOwnerAPIs(app);
+  // Search the TS1 and TS2 job cards (dashboards): company, customer, EUT, tests...
+  require("./jobcardSearchAPI").jobcardSearchAPIs(app);
+  require("./jobcardCompaniesAPI").jobcardCompaniesAPIs(app);
 
   app.post("/api/jobcard", async (req, res) => {
     let me;
@@ -277,9 +285,11 @@ function jobcardsAPIs(app, io, labbeeUsers) {
     const formattedSrfDate = srfDate
       ? dayjs(srfDate).format("YYYY-MM-DD")
       : null;
-    const formattedItemReceivedDate = itemReceivedDate
-      ? dayjs(itemReceivedDate).format("YYYY-MM-DD")
-      : null;
+    // The item received date is needed to create a job card
+    if (!itemReceivedDate || !dayjs(itemReceivedDate).isValid()) {
+      return res.status(400).json({ message: "Item Received Date is required to create the job card." });
+    }
+    const formattedItemReceivedDate = dayjs(itemReceivedDate).format("YYYY-MM-DD");
     const formattedOpenDate = jcOpenDate
       ? dayjs(jcOpenDate).format("YYYY-MM-DD")
       : null;
@@ -345,8 +355,9 @@ function jobcardsAPIs(app, io, labbeeUsers) {
             jc_number, srf_number, srf_date, dcform_number, jc_open_date, item_received_date, po_number,
             test_category, test_discipline, sample_condition, type_of_request, report_type, notes_acknowledged, jc_created_by, test_witnessed_by, jc_category, company_name, company_address,
             customer_name, customer_email, customer_number, project_name, test_instructions,
-            jc_status, reliability_report_status, jc_closed_date, observations, last_updated_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+            jc_status, reliability_report_status, jc_closed_date, observations, last_updated_by,
+            jc_owner, jc_owner_assigned_by, jc_owner_assigned_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
 
       const values = [
         newJcNumber,
@@ -376,6 +387,9 @@ function jobcardsAPIs(app, io, labbeeUsers) {
         reliabilityReportStatus || "",
         formattedCloseDate || null,
         observations || "",
+        loggedInUser,
+        // the person who creates the job card is its owner (the Lab Manager / Admin can change it)
+        loggedInUser,
         loggedInUser,
       ];
 
@@ -729,7 +743,7 @@ function jobcardsAPIs(app, io, labbeeUsers) {
     // takes the review away again.
     let closing = false;
     let reopening = false;
-    // Two-step closing: step 1 "Test Completed" (job card owner / Lab Manager, test checklist done),
+    // Two-step closing: step 1 "Test Completed" (anyone who can edit TS1 JCs, test checklist done),
     // step 2 "Closed" (Lab Manager, every checklist item done, which includes step 1)
     let completing = false;
     let uncompleting = false;

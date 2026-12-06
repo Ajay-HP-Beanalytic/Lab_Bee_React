@@ -491,11 +491,16 @@ export default function ChamberGridView({
         }}
       >
         {/* Header */}
-        <Box sx={{ display: "flex", position: "sticky", top: 0, zIndex: 2 }}>
+        {/* Rows are as wide as their content (minWidth 100%) so the frozen chamber column
+            stays in view however far the dates are scrolled */}
+        <Box sx={{ display: "flex", position: "sticky", top: 0, zIndex: 4, width: "max-content", minWidth: "100%" }}>
           <Box
             sx={{
               width: CHAMBER_COL_W,
               flexShrink: 0,
+              position: "sticky",
+              left: 0,
+              zIndex: 5,
               ...HDR,
               fontWeight: 700,
               fontSize: "12px",
@@ -527,13 +532,17 @@ export default function ChamberGridView({
           return (
             <Box
               key={chamber.id}
-              sx={{ display: "flex", borderTop: "1px solid #e2e8f0" }}
+              sx={{ display: "flex", borderTop: "1px solid #e2e8f0", width: "max-content", minWidth: "100%" }}
             >
-              {/* Chamber label */}
+              {/* Chamber label: frozen on the left while the dates scroll */}
               <Box
                 sx={{
                   width: CHAMBER_COL_W,
                   flexShrink: 0,
+                  position: "sticky",
+                  left: 0,
+                  zIndex: 3, // above the booking bars (1-2)
+                  boxShadow: "2px 0 4px rgba(0,0,0,0.06)",
                   bgcolor: idx % 2 === 0 ? "#f4f7fb" : "#eef2f8",
                   borderRight: "2px solid #c8d4e8",
                   px: 1.5,

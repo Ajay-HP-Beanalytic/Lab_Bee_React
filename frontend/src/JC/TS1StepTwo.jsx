@@ -1,4 +1,5 @@
-import { useState, useMemo } from "react";
+import { useContext, useState, useMemo } from "react";
+import { UserContext } from "../Pages/UserContext";
 import {
   Box,
   Card,
@@ -21,6 +22,9 @@ import {
 } from "./constants/formFieldConfigurations";
 import RenderFormFields from "../components/RenderFormFields";
 
+const TEST_SETUP = "TEST SETUP";
+const VIB_BOTH = "VIB-1 & VIB-2"; // same text as in the vibration tests' chamber list
+
 export default function TS1StepTwo() {
   const jobcardStore = useJobCardStore();
 
@@ -30,6 +34,18 @@ export default function TS1StepTwo() {
   // Get dynamic options from store
   const testCategoriesOptions = jobcardStore.getTestCategoriesAsOptions();
   const usersOptions = jobcardStore.getUsersAsOptions();
+
+  // "Test Started By" / "Test Ended By": others may only enter their own name in an empty
+  // field; once saved, only the Lab Manager or Administration can change it (also checked
+  // on the server)
+  const { loggedInUser, loggedInUserRole, access } = useContext(UserContext);
+  const canSetAnyName = !!access?.isAdmin || loggedInUserRole === "Lab Manager";
+  const ownNameOptions = useMemo(() => {
+    const mine = usersOptions.filter((o) => o.value === loggedInUser);
+    return mine.length ? mine : loggedInUser ? [{ id: "me", label: loggedInUser, value: loggedInUser }] : [];
+  }, [usersOptions, loggedInUser]);
+  const SAVED_NAME = { testStartedBy: "savedStartedBy", testEndedBy: "savedEndedBy" };
+  const isCellDisabled = (column, row) => !canSetAnyName && !!SAVED_NAME[column.id] && !!row?.[SAVED_NAME[column.id]];
 
   // From this job card's step 1: the EUT serial numbers (all of them together as the
   // first choice when there are several) and the test standards; typing stays allowed
@@ -60,14 +76,21 @@ export default function TS1StepTwo() {
       }
       return [];
     } else if (column.id === "testChamber") {
-      // Filter chambers based on selected category
-      if (selectedCategory) {
-        return jobcardStore.getChambersByCategory(selectedCategory);
+      // Chambers of the selected category, and "TEST SETUP" for tests on a test setup
+      // (flow meters, pressure gauges...), which skip the chamber calibration check
+      let chambers = selectedCategory ? jobcardStore.getChambersByCategory(selectedCategory) : [];
+      // Both vibration shakers in the list (ESS...): also offer them together, as the
+      // vibration tests do; the calibration check splits it into both chambers
+      const names = chambers.map((c) => String(c?.value || c));
+      const vib = names.filter((n) => /^\s*VIB[\s-]*0*[12]\s*$/i.test(n));
+      if (vib.length >= 2 && !names.some((n) => /VIB.*&.*VIB/i.test(n))) {
+        const at = Math.max(...vib.map((n) => names.indexOf(n))) + 1;
+        chambers = [...chambers.slice(0, at), { id: VIB_BOTH, label: VIB_BOTH, value: VIB_BOTH }, ...chambers.slice(at)];
       }
-      return [];
+      return names.includes(TEST_SETUP) ? chambers : [...chambers, TEST_SETUP];
+    } else if (column.id === "testStartedBy" || column.id === "testEndedBy") {
+      return canSetAnyName ? usersOptions : ownNameOptions;
     } else if (
-      column.id === "testStartedBy" ||
-      column.id === "testEndedBy" ||
       column.id === "testReviewedBy" ||
       column.id === "preparedBy"
     ) {
@@ -125,7 +148,13 @@ export default function TS1StepTwo() {
             deletedIds={deletedTestDetailsIds}
             setDeletedIds={setDeletedTestDetailsIds}
             getColumnOptions={getColumnOptions}
+            isCellDisabled={isCellDisabled}
           />
+          {!canSetAnyName && (
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
+              Test Started By / Test Ended By: you can enter only your own name. Once saved, only the Lab Manager or Administration can change it.
+            </Typography>
+          )}
 
           <Grid item xs={12} md={6} lg={6} sx={{ mt: "20px" }}>
             <RenderFormFields

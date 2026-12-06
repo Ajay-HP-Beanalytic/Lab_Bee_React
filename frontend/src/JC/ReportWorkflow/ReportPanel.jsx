@@ -34,6 +34,7 @@ import VisibilityIcon from "@mui/icons-material/Visibility";
 import { toast } from "react-toastify";
 import { serverBaseAddress } from "../../Pages/APIPage";
 import DocumentPreviewModal from "../../components/DocumentPreviewModal";
+import FinalReleaseBox from "./FinalReleaseBox";
 import {
   ACTIONS_FOR,
   FINAL_FROM,
@@ -697,8 +698,16 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
                 <Typography variant="caption" color="text.secondary">
                   {released
                     ? `OK given by ${release.by || "-"}, ${fmt(release.at, true)}${release.note ? ` - ${release.note}` : ""}`
-                    : "Waiting for Accounts. They mark it on the job card; the reports team then sends the final."}
+                    : me?.canRelease
+                      ? "Check the payment and PO status, then mark it OK below."
+                      : "Waiting for Accounts. They mark it here or on the job card; the reports team then sends the final."}
                 </Typography>
+                {/* Accounts give (or take back) their OK right here too */}
+                {me?.canRelease && (
+                  <Box sx={{ mt: 1 }}>
+                    <FinalReleaseBox data={{ jcNumber, release, me, reports: [report] }} onChanged={onChanged} />
+                  </Box>
+                )}
               </Step>
               <Step done={finalWords.length > 0 && !isReissue} title="2. Make the final Word from the report">
                 {isReissue && (

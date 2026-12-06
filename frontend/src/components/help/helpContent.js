@@ -1,3 +1,5 @@
+import { GRAPH_MAKER_HELP, REPORT_HELP } from "./reportHelp";
+
 // Help shown by the "?" button in the app bar, keyed by the first part of the
 // page path (e.g. /test_types -> "test_types"). Pages without an entry show
 // only the enquiry-to-quotation overview.
@@ -42,6 +44,10 @@ export const PROCESS_HELP = {
 };
 
 export const PAGE_HELP = {
+  // TS1 test reports: made from the job card, followed on the Reports page
+  jobcard: { ...REPORT_HELP, title: "Job card - test reports" },
+  ts1_reports: REPORT_HELP,
+  ts1_graph_maker: GRAPH_MAKER_HELP,
   rfq_inbox: {
     title: "Enquiries",
     summary:

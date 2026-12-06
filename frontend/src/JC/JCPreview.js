@@ -17,22 +17,39 @@ import {
   Dialog,
   DialogTitle,
   IconButton,
-  Divider,
   Button,
   Grid,
   Box,
   Tooltip,
   Checkbox,
+  FormControlLabel,
   CircularProgress,
+  Chip,
+  Stack,
+  Avatar,
+  DialogContent,
+  DialogActions,
+  TextField,
+  Alert,
 } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
-import SouthEastIcon from "@mui/icons-material/SouthEast";
-import NorthEastIcon from "@mui/icons-material/NorthEast";
-import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
+import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import AssignmentIcon from "@mui/icons-material/Assignment";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import DownloadIcon from "@mui/icons-material/Download";
 import AttachFileIcon from "@mui/icons-material/AttachFile";
+import BusinessIcon from "@mui/icons-material/Business";
+import DescriptionIcon from "@mui/icons-material/Description";
+import ScienceIcon from "@mui/icons-material/Science";
+import NotesIcon from "@mui/icons-material/Notes";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import Inventory2Icon from "@mui/icons-material/Inventory2";
+import FactCheckIcon from "@mui/icons-material/FactCheck";
+import PlaylistAddCheckIcon from "@mui/icons-material/PlaylistAddCheck";
+import EditIcon from "@mui/icons-material/Edit";
+import HistoryIcon from "@mui/icons-material/History";
+import PersonIcon from "@mui/icons-material/Person";
+import EventIcon from "@mui/icons-material/Event";
 import dayjs from "dayjs";
 import axios from "axios";
 
@@ -73,6 +90,61 @@ const formatDateTime = (dateString) => {
 
   return dateValue.format("DD/MM/YYYY HH:mm");
 };
+
+// Look of the preview window
+const BRAND = "#003366";
+const STATUS_COLOR = { Open: "warning", Running: "info", "Test Completed": "secondary", Closed: "success", Close: "success" };
+// The job card details in groups (labels as JCHome gives them)
+const DETAIL_GROUPS = [
+  { title: "Customer", icon: <BusinessIcon fontSize="small" />, labels: ["Company Name", "Company Address", "Customer Name", "Customer Email", "Contact Number", "Project Name"] },
+  {
+    title: "Job card",
+    icon: <DescriptionIcon fontSize="small" />,
+    labels: ["SRF Number", "SRF Date", "PO Number", "DC Number", "JC Open Date", "Item Received Date", "JC Created By", "JC Status", "JC Close Date"],
+  },
+  {
+    title: "Testing",
+    icon: <ScienceIcon fontSize="small" />,
+    labels: ["Test Category", "Test Discipline", "Sample Condition", "Type of Request", "Report Type", "Test Witnessed By", "Test Instructions"],
+  },
+];
+const sectionSx = { p: { xs: 1.5, sm: 2 }, mt: 2, borderRadius: 2, border: "1px solid", borderColor: "divider", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", overflowX: "auto" };
+const sectionTitleSx = { fontWeight: 700, color: BRAND, fontSize: "1.05rem", mb: 1.5, display: "flex", alignItems: "center", gap: 1 };
+const tableSx = {
+  minWidth: "100%",
+  "& tbody tr:nth-of-type(even)": { bgcolor: "rgba(0, 51, 102, 0.03)" },
+  "& tbody tr:hover": { bgcolor: "rgba(0, 102, 153, 0.07)" },
+  "& td": { borderColor: "rgba(0,0,0,0.06)" },
+};
+const isBlank = (v) => v === null || v === undefined || (typeof v === "string" && (!v.trim() || v.trim() === "undefined" || v.trim() === "null"));
+const nasChip = (v) =>
+  v ? <Chip size="small" variant="outlined" color={v === "Yes" ? "success" : v === "No" ? "error" : "default"} label={v} sx={{ height: 22 }} /> : "–";
+
+function DetailCard({ title, icon, items, wide = false }) {
+  if (!items.length) return null;
+  return (
+    <Grid item xs={12} md={wide ? 12 : 4}>
+      <Paper sx={{ ...sectionSx, mt: 0, height: "100%" }}>
+        <Typography sx={sectionTitleSx}>
+          <Avatar sx={{ width: 28, height: 28, bgcolor: "rgba(0,51,102,0.08)", color: BRAND }}>{icon}</Avatar>
+          {title}
+        </Typography>
+        <Stack spacing={1.25}>
+          {items.map((d, i) => (
+            <Box key={i}>
+              <Typography variant="caption" color="text.secondary" sx={{ textTransform: "uppercase", letterSpacing: 0.4, fontWeight: 600 }}>
+                {d.label}
+              </Typography>
+              <Typography component="div" variant="body2" sx={{ fontWeight: 500, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>
+                {isBlank(d.value) ? <span style={{ color: "#9e9e9e" }}>–</span> : d.value}
+              </Typography>
+            </Box>
+          ))}
+        </Stack>
+      </Paper>
+    </Grid>
+  );
+}
 
 export default function JCPreview({
   open,
@@ -121,15 +193,45 @@ export default function JCPreview({
 
   // Report workflow and checklist of this job card (stages, reviews, final issues)
   const [workflow, setWorkflow] = useState(null);
+  const [workflowError, setWorkflowError] = useState("");
   const refreshWorkflow = useCallback(() => {
     if (!open || !jcNumber || (jcCategory && jcCategory !== "TS1")) return;
     loadJcWorkflow(jcNumber)
-      .then(setWorkflow)
-      .catch(() => setWorkflow(null));
+      .then((w) => {
+        setWorkflow(w);
+        setWorkflowError("");
+      })
+      .catch((err) => {
+        setWorkflow(null);
+        // shown to Accounts / Administration: without it the report status and Accounts' OK
+        // box are missing with no reason given
+        setWorkflowError(errorText(err, "The report status of this job card could not be loaded"));
+      });
   }, [open, jcNumber, jcCategory]);
   useEffect(() => {
     refreshWorkflow();
   }, [refreshWorkflow]);
+
+  // Tests done only for R&D: "No report" with an optional reason (saved at once)
+  const [noReportFor, setNoReportFor] = useState(null); // the row being marked
+  const [noReportReason, setNoReportReason] = useState("");
+  const [noReportLocal, setNoReportLocal] = useState({}); // changes made in this window
+  const noReportOf = (row) => {
+    if (noReportLocal[row.id]) return noReportLocal[row.id];
+    const saved = (workflow?.noReports || []).find((n) => n.testDetailId === row.id);
+    return { noReport: !!saved, reason: saved?.reason || "" };
+  };
+  const saveNoReport = async (row, on, reason = "") => {
+    try {
+      await axios.put(`${serverBaseAddress}/api/ts1/tests/${row.id}/no-report`, { noReport: on, reason });
+      setNoReportLocal((m) => ({ ...m, [row.id]: { noReport: on, reason: on ? reason.trim() : "" } }));
+      setNoReportFor(null);
+      refreshWorkflow();
+      toast.success(on ? "Marked: no report needed (R&D)" : "The test needs a report again");
+    } catch (err) {
+      toast.error(errorText(err));
+    }
+  };
 
   const isTS1Testing = loggedInUserDepartment === "TS1 Testing";
   const isReportsAndScrutiny = loggedInUserDepartment === "Reports & Scrutiny";
@@ -194,11 +296,9 @@ export default function JCPreview({
   ];
 
   const tableHeaderStyle = {
-    backgroundColor: "#006699",
-    fontWeight: "bold",
-    textColor: "white",
+    background: "linear-gradient(90deg, #003366 0%, #006699 100%)",
   };
-  const tableCellStyle = { color: "white" };
+  const tableCellStyle = { color: "white", fontWeight: 600, whiteSpace: "nowrap", borderBottom: 0 };
 
   // const navigate = useNavigate();
 
@@ -257,8 +357,39 @@ export default function JCPreview({
     }
   };
 
+  // The builder saves its work under the report's first row. When that work has Table 03 batches of
+  // other rows of this job card (a report of several rows closed before its first draft, then
+  // opened again from one row), those rows belong to the report too: the row indices to open it
+  // with, or null when the saved work is of this row alone.
+  const savedReportRows = async (indices) => {
+    const first = testDetailsRows[Math.min(...indices)];
+    if (!first?.id) return null;
+    try {
+      const res = await axios.get(`${serverBaseAddress}/api/ts1/report-context/${first.id}`);
+      const ids = (res.data?.saved?.data?.content?.rows || []).map((r) => Number(r?.testId)).filter(Boolean);
+      const mine = madeReportOf(first);
+      const extra = [...new Set(ids)]
+        .map((id) => testDetailsRows.findIndex((r) => r.id === id))
+        .filter((i) => i >= 0 && !indices.includes(i))
+        // not a row of another report
+        .filter((i) => {
+          const other = madeReportOf(testDetailsRows[i]);
+          return !other || (mine && other.testDetailId === mine.testDetailId);
+        });
+      return extra.length ? [...indices, ...extra].sort((a, b) => a - b) : null;
+    } catch {
+      return null;
+    }
+  };
+
   const handleGenerateReport = async (rowIndex) => {
     const currentTestRow = testDetailsRows[rowIndex];
+    const together = await savedReportRows([rowIndex]);
+    if (together) {
+      toast.info(`The saved report covers test rows ${together.map((i) => i + 1).join(", ")}: opening it as one report.`, { autoClose: 7000 });
+      handleGenerateESSTestReport(together, { checked: true });
+      return;
+    }
 
     // Prepare comprehensive report data
     const comprehensiveReportData = {
@@ -389,16 +520,20 @@ export default function JCPreview({
               chambers: reportConfig.chambers,
               // layout, Table 02 rows, specifications and notes: the next draft starts from them
               content: reportConfig.content,
+              // the same draft version updated, unless a new version was asked for
+              replace: !reportConfig.newVersion,
               // an ESS report covers several test rows
               testIds: (pendingReportData.reportTests || [])
                 .map((t) => t.id)
                 .filter(Boolean),
-              testName: pendingReportData.isESSTest
-                ? `ESS: ${(pendingReportData.reportTests || []).map((t) => t.testName).join(", ")}`.slice(
-                    0,
-                    1000,
-                  )
-                : pendingReportData.currentTestRow?.testName || "",
+              testName: (() => {
+                const tests = pendingReportData.reportTests || [];
+                const names = [...new Set(tests.map((t) => t.testName).filter(Boolean))].join(", ");
+                if (pendingReportData.isESSTest) return `ESS: ${tests.map((t) => t.testName).join(", ")}`.slice(0, 1000);
+                // batches of a test in one report
+                if (tests.length > 1) return `${names} (${tests.length} test rows)`.slice(0, 1000);
+                return pendingReportData.currentTestRow?.testName || "";
+              })(),
             },
           )
           // ...and keep the Word file itself as a version of the report
@@ -408,13 +543,15 @@ export default function JCPreview({
             return uploadReportFile(
               testDetailId,
               blob,
-              { kind: "draft", source: "generated" },
+              { kind: "draft", source: "generated", replace: res.data.replaced ? "1" : undefined },
               fileName,
             );
           })
           .then((saved) => {
             toast.success(
-              `Draft saved in Lab Bee (Word version ${saved.version})`,
+              saved.replaced
+                ? `Draft version ${saved.version} updated in Lab Bee`
+                : `Draft saved in Lab Bee (Word version ${saved.version})`,
               { autoClose: 3000 },
             );
             refreshWorkflow();
@@ -555,14 +692,20 @@ export default function JCPreview({
   };
 
   //Handle ESS Test Report Generation:
-  const handleGenerateESSTestReport = async (indices = null) => {
-    const chosen = Array.isArray(indices) ? indices : selectedESSTests;
+  const handleGenerateESSTestReport = async (indices = null, { checked = false } = {}) => {
+    let chosen = Array.isArray(indices) ? indices : selectedESSTests;
     // Validation: At least one ESS test must be selected
     if (chosen.length === 0) {
-      toast.warning(
-        "Please select at least one ESS test to generate the report.",
-      );
+      toast.warning("Tick the tests to put in one report first.");
       return;
+    }
+    // rows whose batches are already in the saved report (see savedReportRows)
+    if (!checked) {
+      const together = await savedReportRows(chosen);
+      if (together) {
+        toast.info(`The saved report also has test row${together.length - chosen.length > 1 ? "s" : ""} ${together.filter((i) => !chosen.includes(i)).map((i) => i + 1).join(", ")}: added to this report.`, { autoClose: 7000 });
+        chosen = together;
+      }
     }
 
     // Get all selected rows data (sorted by index to maintain order)
@@ -570,7 +713,9 @@ export default function JCPreview({
       .sort((a, b) => a - b)
       .map((index) => testDetailsRows[index]);
 
-    // Create comprehensive ESS report data
+    // One report for several test rows: an ESS test, or batches of a test the customer
+    // wants in a single report (any test)
+    const allEss = essTestRows.every((r) => r?.testCategory === "ESS");
     const comprehensiveReportData = {
       ...jobcardFields(),
 
@@ -579,8 +724,8 @@ export default function JCPreview({
       testRows: testRows || [],
       testDetailsRows: testDetailsRows || [],
 
-      // ESS Specific Data
-      isESSReport: true,
+      // the rows of this report
+      isESSReport: allEss,
       essTestRows: essTestRows, // Array of all selected ESS tests
       currentTestRow: essTestRows[0], // Primary test for header info
       currentTestRowIndex: [...chosen].sort((a, b) => a - b)[0],
@@ -596,6 +741,157 @@ export default function JCPreview({
     setConfigDialogOpen(true);
   };
 
+  // ---- The Report column ----
+  // A row with a report (alone or with other rows): open it; else Report (this row alone) and a
+  // tick box to put several rows (batches, ESS) in one report, made from the bar above the table.
+  const madeReportOf = (row) => (workflow ? reportForRow(workflow.reports || [], row.id) : null);
+  const rowNoOf = (id) => (testDetailsRows || []).findIndex((r) => r.id === id) + 1;
+  const [clearedNumbers, setClearedNumbers] = useState({}); // rows whose report was deleted here
+  const reportNumberOf = (row) => madeReportOf(row)?.reportNumber || (clearedNumbers[row.id] ? "" : row.reportNumber);
+
+  // ticked rows that got a report meanwhile are no longer ticked
+  useEffect(() => {
+    if (!workflow) return;
+    setSelectedESSTests((list) => list.filter((i) => testDetailsRows?.[i] && !reportForRow(workflow.reports || [], testDetailsRows[i].id)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflow]);
+
+  const combineBar = () => {
+    const ticked = [...selectedESSTests].sort((x, y) => x - y);
+    if (!ticked.length) return null;
+    const allEss = ticked.every((i) => testDetailsRows[i]?.testCategory === "ESS");
+    const rowsText = ticked.map((i) => i + 1).join(", ");
+    return (
+      <Alert
+        severity="info"
+        icon={<AssignmentIcon />}
+        sx={{ mx: 2, mt: 1, alignItems: "center" }}
+        action={
+          <Stack direction="row" spacing={1}>
+            <Button size="small" color="inherit" onClick={() => setSelectedESSTests([])}>
+              Clear
+            </Button>
+            <Button size="small" variant="contained" disabled={ticked.length < 2} onClick={() => handleGenerateESSTestReport()} sx={{ whiteSpace: "nowrap" }}>
+              {allEss ? "Make the ESS report" : "Make one report"} ({ticked.length})
+            </Button>
+          </Stack>
+        }
+      >
+        {ticked.length < 2
+          ? `Row ${rowsText} ticked. Tick the other rows (batches) that go in the same report.`
+          : `One report for test rows ${rowsText}.`}
+      </Alert>
+    );
+  };
+
+  const reportCell = (row, index) => {
+    const noReport = noReportOf(row);
+    if (noReport.noReport)
+      return (
+        // R&D test: no test report needed
+        <Box sx={{ maxWidth: 220 }}>
+          <Chip size="small" color="secondary" variant="outlined" label="No report (R&D)" />
+          {noReport.reason && (
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>
+              {noReport.reason}
+            </Typography>
+          )}
+          {row.id && !disableEditButton && (
+            <Button size="small" sx={{ mt: 0.25 }} onClick={() => saveNoReport(row, false)}>
+              Report needed
+            </Button>
+          )}
+        </Box>
+      );
+    const finished = !(row.endDate === null || Number(row.duration) === 0);
+    const report = madeReportOf(row);
+    const rowsOfReport = report ? (report.testIds?.length ? report.testIds : [report.testDetailId]).map(rowNoOf).filter((n) => n > 0) : [];
+    const ticked = selectedESSTests.includes(index);
+    const status = workflow ? reportForRow(workflow.reports || [], row.id, workflow.toPrepare) : null;
+    const canDelete = report && access?.isAdmin && !["final_issued", "withdrawn"].includes(report.stage);
+    return (
+      <Stack alignItems="center" spacing={0.5} sx={{ minWidth: 160 }}>
+        {report ? (
+          <>
+            <Tooltip title={rowsOfReport.length > 1 ? "Open the report of these test rows" : "Open this report"}>
+              <Button variant="contained" size="small" onClick={() => handleGenerateDraftFor(report)}>
+                Open report
+              </Button>
+            </Tooltip>
+            {rowsOfReport.length > 1 && (
+              <Chip size="small" variant="outlined" color="primary" label={`One report · rows ${rowsOfReport.join(", ")}`} />
+            )}
+          </>
+        ) : (
+          <>
+            <Tooltip title={finished ? "Make the report of this test row alone" : "Complete the test to enable report generation"}>
+              <span>
+                <Button variant="contained" size="small" disabled={!finished} onClick={() => handleGenerateReport(index)}>
+                  Report
+                </Button>
+              </span>
+            </Tooltip>
+            {finished && (
+              <Tooltip title="Tick the test rows (batches, ESS stages) that go in one report, then press Make one report above the table">
+                <FormControlLabel
+                  sx={{ m: 0, "& .MuiFormControlLabel-label": { fontSize: 12 } }}
+                  control={<Checkbox size="small" sx={{ p: 0.25 }} checked={ticked} onChange={(e) => handleESSCheckboxChange(index, e.target.checked)} />}
+                  label="Add to one report"
+                />
+              </Tooltip>
+            )}
+          </>
+        )}
+        {status && (
+          <ReportStageButton
+            compact
+            report={status}
+            me={workflow.me}
+            release={workflow.release}
+            jcNumber={jcNumber}
+            onChanged={refreshWorkflow}
+            onGenerateDraft={handleGenerateDraftFor}
+          />
+        )}
+        {!report && row.id && !disableEditButton && (!jcCategory || jcCategory === "TS1") && (
+          <Tooltip title="Test done only for R&D: no test report is needed">
+            <Button size="small" color="secondary" sx={{ fontSize: 11, whiteSpace: "nowrap" }} onClick={() => { setNoReportFor(row); setNoReportReason(""); }}>
+              No report (R&D)
+            </Button>
+          </Tooltip>
+        )}
+        {canDelete && (
+          <Tooltip title="Admin: delete this report (drafts, photos, graphs) to prepare it again">
+            <Button size="small" color="error" startIcon={<DeleteOutlineIcon fontSize="small" />} sx={{ fontSize: 11 }} onClick={() => { setDeleteFor(report); setDeleteTyped(""); }}>
+              Delete report
+            </Button>
+          </Tooltip>
+        )}
+      </Stack>
+    );
+  };
+
+  // ---- Admin: delete a report to prepare it again ----
+  const [deleteFor, setDeleteFor] = useState(null);
+  const [deleteTyped, setDeleteTyped] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const deleteWord = String(deleteFor?.reportNumber || "").trim() || "DELETE";
+  const deleteReport = async () => {
+    setDeleting(true);
+    try {
+      const { data } = await axios.post(`${serverBaseAddress}/api/ts1/reports/${deleteFor.testDetailId}/delete`, { confirm: deleteTyped.trim() });
+      const ids = deleteFor.testIds?.length ? deleteFor.testIds : [deleteFor.testDetailId];
+      setClearedNumbers((m) => ({ ...m, ...Object.fromEntries(ids.map((id) => [id, true])) }));
+      toast.success(`Report ${data.reportNumber || ""} deleted. Its test rows can be reported again.`);
+      setDeleteFor(null);
+      refreshWorkflow();
+    } catch (err) {
+      toast.error(errorText(err, "Could not delete the report"));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <>
       <Dialog
@@ -604,43 +900,92 @@ export default function JCPreview({
         onClose={onClose}
         TransitionComponent={Transition}
         scroll="body"
+        PaperProps={{ sx: { bgcolor: "#f4f6fa" } }}
       >
-        <DialogTitle sx={{ color: "#003366" }}>
-          <Typography variant="h5" align="center" sx={{ color: "#003366" }}>
-            {" "}
-            JC Number: {jcNumber}{" "}
-          </Typography>
-        </DialogTitle>
-
-        <IconButton
-          aria-label="close"
-          onClick={onClose}
+        {/* Header: JC number, customer, status, owner */}
+        <DialogTitle
           sx={{
-            position: "absolute",
-            right: 8,
-            top: 8,
-            color: (theme) => theme.palette.grey[500],
+            position: "sticky",
+            top: 0,
+            zIndex: 3,
+            p: 0,
+            color: "white",
+            background: "linear-gradient(120deg, #002244 0%, #003366 45%, #006699 100%)",
+            boxShadow: "0 2px 10px rgba(0,0,0,0.2)",
           }}
         >
-          <CloseIcon />
-        </IconButton>
-        <Divider />
+          <Box sx={{ px: { xs: 2, sm: 3 }, py: { xs: 1.5, sm: 2 }, pr: 7 }}>
+            <Stack direction="row" alignItems="center" spacing={1.5}>
+              <Avatar sx={{ bgcolor: "rgba(255,255,255,0.15)", width: 44, height: 44, display: { xs: "none", sm: "flex" } }}>
+                <AssignmentIcon />
+              </Avatar>
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="overline" sx={{ opacity: 0.75, lineHeight: 1.2 }}>
+                  {jcCategory || "TS1"} job card
+                </Typography>
+                <Typography variant="h5" sx={{ fontWeight: 700, lineHeight: 1.2, wordBreak: "break-all" }}>
+                  {jcNumber}
+                </Typography>
+                {jobcard?.company_name && (
+                  <Typography variant="body2" sx={{ opacity: 0.85 }} noWrap>
+                    {jobcard.company_name}
+                  </Typography>
+                )}
+              </Box>
+            </Stack>
+            <Stack direction="row" spacing={1} sx={{ mt: 1.25, flexWrap: "wrap", rowGap: 1 }}>
+              {jcStatus && <Chip size="small" color={STATUS_COLOR[jcStatus] || "default"} label={jcStatus} sx={{ fontWeight: 700 }} />}
+              {jobcard?.jc_owner && (
+                <Chip size="small" icon={<PersonIcon sx={{ color: "white !important" }} />} label={`Owner: ${jobcard.jc_owner}`} sx={{ color: "white", bgcolor: "rgba(255,255,255,0.15)" }} />
+              )}
+              {jobcard?.jc_open_date && dayjs(jobcard.jc_open_date).isValid() && (
+                <Chip size="small" icon={<EventIcon sx={{ color: "white !important" }} />} label={`Opened ${dayjs(jobcard.jc_open_date).format("DD MMM YYYY")}`} sx={{ color: "white", bgcolor: "rgba(255,255,255,0.15)" }} />
+              )}
+              {testDetailsRows?.length > 0 && (
+                <Chip
+                  size="small"
+                  icon={<FactCheckIcon sx={{ color: "white !important" }} />}
+                  label={`${testDetailsRows.filter((r) => r.endDate).length} of ${testDetailsRows.length} tests ended`}
+                  sx={{ color: "white", bgcolor: "rgba(255,255,255,0.15)" }}
+                />
+              )}
+            </Stack>
+          </Box>
+          <IconButton
+            aria-label="close"
+            onClick={onClose}
+            sx={{ position: "absolute", right: 12, top: 12, color: "white", bgcolor: "rgba(255,255,255,0.12)", "&:hover": { bgcolor: "rgba(255,255,255,0.25)" } }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
 
-        <Grid container spacing={2} sx={{ padding: 2, mb: 1 }}>
-          {primaryJCDetails.map((option, index) => (
-            <Grid item xs={12} sm={6} key={index}>
-              <Typography variant="body1">
-                <strong>{option.label.split(": ")[0]}:</strong> {option.value}
-              </Typography>
+        <Box sx={{ px: { xs: 1, sm: 3 }, pt: 2, pb: 3, maxWidth: 1600, mx: "auto" }}>
+        {/* Job card details, in groups */}
+        {(() => {
+          const details = (primaryJCDetails || []).map((d) => ({ ...d, label: String(d.label).split(": ")[0] }));
+          const used = new Set(DETAIL_GROUPS.flatMap((g) => g.labels).concat("Observations"));
+          const observations = details.find((d) => d.label === "Observations");
+          const other = details.filter((d) => !used.has(d.label));
+          return (
+            <Grid container spacing={2}>
+              {DETAIL_GROUPS.map((g) => (
+                <DetailCard key={g.title} title={g.title} icon={g.icon} items={g.labels.map((l) => details.find((d) => d.label === l)).filter(Boolean)} />
+              ))}
+              {other.length > 0 && <DetailCard title="Other details" icon={<InfoOutlinedIcon fontSize="small" />} items={other} wide />}
+              {observations && <DetailCard title="Observations" icon={<NotesIcon fontSize="small" />} items={[{ ...observations, label: "Notes and findings" }]} wide />}
             </Grid>
-          ))}
-        </Grid>
+          );
+        })()}
 
-        <Divider />
-
-        {/* Job card checklist (TS1) */}
+        {/* Accounts' OK for the final reports, and the job card checklist (TS1) */}
         {workflow && (
           <FinalReleaseBox data={workflow} onChanged={refreshWorkflow} />
+        )}
+        {!workflow && workflowError && isAdminOrAccounts && (
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            Reports and Accounts' OK for the final: {workflowError}
+          </Alert>
         )}
         {workflow && (
           <JCChecklistPanel
@@ -654,15 +999,16 @@ export default function JCPreview({
         {attachedFiles && attachedFiles.length > 0 && (
           <TableContainer
             component={Paper}
-            sx={{ padding: 2, mt: 2, backgroundColor: "#f5f5f0" }}
+            sx={sectionSx}
           >
-            <Typography variant="h6" align="center">
-              Attached Documents
-            </Typography>
+            <Typography sx={sectionTitleSx}>
+                    <AttachFileIcon fontSize="small" />
+                    Attached Documents
+                  </Typography>
             <Table
               size="small"
               aria-label="attached documents table"
-              sx={{ minWidth: "100%" }}
+              sx={tableSx}
             >
               <TableHead sx={tableHeaderStyle}>
                 <TableRow>
@@ -718,15 +1064,16 @@ export default function JCPreview({
               {eutRows && eutRows.length > 0 && (
                 <TableContainer
                   component={Paper}
-                  sx={{ padding: 2, mt: 2, backgroundColor: "#f5f5f0" }}
+                  sx={sectionSx}
                 >
-                  <Typography variant="h6" align="center">
+                  <Typography sx={sectionTitleSx}>
+                    <Inventory2Icon fontSize="small" />
                     EUT Details
                   </Typography>
                   <Table
                     size="small"
                     aria-label="simple table"
-                    sx={{ minWidth: "100%" }}
+                    sx={tableSx}
                   >
                     <TableHead sx={tableHeaderStyle}>
                       <TableRow>
@@ -760,15 +1107,16 @@ export default function JCPreview({
               {testRows && testRows.length > 0 && (
                 <TableContainer
                   component={Paper}
-                  sx={{ padding: 2, mt: 2, backgroundColor: "#f5f5f0" }}
+                  sx={sectionSx}
                 >
-                  <Typography variant="h6" align="center">
+                  <Typography sx={sectionTitleSx}>
+                    <PlaylistAddCheckIcon fontSize="small" />
                     Tests Requested
                   </Typography>
                   <Table
                     size="small"
                     aria-label="simple table"
-                    sx={{ minWidth: "100%" }}
+                    sx={tableSx}
                   >
                     <TableHead sx={tableHeaderStyle}>
                       <TableRow>
@@ -794,18 +1142,20 @@ export default function JCPreview({
                 </TableContainer>
               )}
 
+              {testDetailsRows && testDetailsRows.length > 0 && combineBar()}
               {testDetailsRows && testDetailsRows.length > 0 && (
                 <TableContainer
                   component={Paper}
-                  sx={{ padding: 2, mt: 2, backgroundColor: "#f5f5f0" }}
+                  sx={sectionSx}
                 >
-                  <Typography variant="h6" align="center">
+                  <Typography sx={sectionTitleSx}>
+                    <FactCheckIcon fontSize="small" />
                     Tests Performed
                   </Typography>
                   <Table
                     size="small"
                     aria-label="simple table"
-                    sx={{ minWidth: "100%" }}
+                    sx={tableSx}
                   >
                     <TableHead sx={tableHeaderStyle}>
                       <TableRow>
@@ -832,203 +1182,17 @@ export default function JCPreview({
                           <TableCell>{row.unit}</TableCell>
                           <TableCell>{row.testEndedBy}</TableCell>
                           <TableCell>{row.remarks}</TableCell>
-                          <TableCell>{row.photosOnNas || "–"}</TableCell>
-                          <TableCell>{row.graphsOnNas || "–"}</TableCell>
+                          <TableCell>{nasChip(row.photosOnNas)}</TableCell>
+                          <TableCell>{nasChip(row.graphsOnNas)}</TableCell>
                           <TableCell>{row.testReviewedBy}</TableCell>
                           {/* <TableCell>{row.reportPreparationStatus}</TableCell> */}
                           <TableCell>{row.testReportInstructions}</TableCell>
-                          <TableCell>{row.reportNumber}</TableCell>
+                          <TableCell>{reportNumberOf(row)}</TableCell>
                           <TableCell>{row.preparedBy}</TableCell>
                           <TableCell>{row.nablUploaded}</TableCell>
                           <TableCell>{row.reportStatus}</TableCell>
                           <TableCell>
-                            {row.testCategory === "ESS" ? (
-                              <Box
-                                sx={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 0.5,
-                                }}
-                              >
-                                {/* Checkbox with tooltip */}
-                                <Tooltip
-                                  title={
-                                    row.endDate === null ||
-                                    Number(row.duration) === 0
-                                      ? "Complete the test to enable report generation"
-                                      : selectedESSTests.includes(index)
-                                        ? "Selected for ESS Report"
-                                        : "Select this test for ESS Report"
-                                  }
-                                >
-                                  <span>
-                                    <Checkbox
-                                      checked={selectedESSTests.includes(index)}
-                                      disabled={
-                                        row.endDate === null ||
-                                        Number(row.duration) === 0
-                                      }
-                                      onChange={(e) =>
-                                        handleESSCheckboxChange(
-                                          index,
-                                          e.target.checked,
-                                        )
-                                      }
-                                      sx={{
-                                        "color": selectedESSTests.includes(
-                                          index,
-                                        )
-                                          ? "#9c27b0"
-                                          : "inherit",
-                                        "&.Mui-checked": {
-                                          color: "#9c27b0",
-                                        },
-                                      }}
-                                    />
-                                  </span>
-                                </Tooltip>
-
-                                {/* Curved arrows pointing to button - show for all selected ESS rows */}
-                                {selectedESSTests.includes(index) &&
-                                  (() => {
-                                    const buttonRowIndex = Math.max(
-                                      ...selectedESSTests,
-                                    );
-                                    const isButtonRow =
-                                      index === buttonRowIndex;
-                                    const isAboveButton =
-                                      index < buttonRowIndex;
-
-                                    return (
-                                      <>
-                                        {/* Arrow - curves based on position relative to button */}
-                                        {isAboveButton ? (
-                                          <SouthEastIcon
-                                            sx={{
-                                              "color": "#d32f2f",
-                                              "fontSize": 22,
-                                              "animation":
-                                                "curveDown 1.5s infinite",
-                                              "@keyframes curveDown": {
-                                                "0%, 100%": {
-                                                  transform: "translate(0, 0)",
-                                                },
-                                                "50%": {
-                                                  transform:
-                                                    "translate(3px, 3px)",
-                                                },
-                                              },
-                                            }}
-                                          />
-                                        ) : isButtonRow ? (
-                                          <ArrowForwardIcon
-                                            sx={{
-                                              "color": "#9c27b0",
-                                              "fontSize": 22,
-                                              "animation":
-                                                "bounceRight 1s infinite",
-                                              "@keyframes bounceRight": {
-                                                "0%, 100%": {
-                                                  transform: "translateX(0)",
-                                                },
-                                                "50%": {
-                                                  transform: "translateX(4px)",
-                                                },
-                                              },
-                                            }}
-                                          />
-                                        ) : (
-                                          <NorthEastIcon
-                                            sx={{
-                                              "color": "#d32f2f",
-                                              "fontSize": 22,
-                                              "animation":
-                                                "curveUp 1.5s infinite",
-                                              "@keyframes curveUp": {
-                                                "0%, 100%": {
-                                                  transform: "translate(0, 0)",
-                                                },
-                                                "50%": {
-                                                  transform:
-                                                    "translate(3px, -3px)",
-                                                },
-                                              },
-                                            }}
-                                          />
-                                        )}
-                                      </>
-                                    );
-                                  })()}
-
-                                {/* ESS Report Button - Shows ONLY on the last selected row */}
-                                {selectedESSTests.length > 0 &&
-                                  index === Math.max(...selectedESSTests) && (
-                                    <Tooltip
-                                      title={`Generate ESS Report with ${selectedESSTests.length} selected test(s)`}
-                                    >
-                                      <Button
-                                        variant="contained"
-                                        size="small"
-                                        startIcon={<AssignmentIcon />}
-                                        onClick={() =>
-                                          handleGenerateESSTestReport()
-                                        }
-                                        sx={{
-                                          "backgroundColor": "#9c27b0",
-                                          "ml": 0.5,
-                                          "whiteSpace": "nowrap",
-                                          "boxShadow":
-                                            "0 2px 8px rgba(156, 39, 176, 0.4)",
-                                          "&:hover": {
-                                            backgroundColor: "#7b1fa2",
-                                          },
-                                        }}
-                                      >
-                                        ESS Report ({selectedESSTests.length})
-                                      </Button>
-                                    </Tooltip>
-                                  )}
-                              </Box>
-                            ) : (
-                              <Tooltip
-                                title={
-                                  row.endDate === null ||
-                                  Number(row.duration) === 0
-                                    ? "Complete the test to enable report generation"
-                                    : "Click to generate report"
-                                }
-                              >
-                                <span>
-                                  <Button
-                                    variant="contained"
-                                    onClick={() => handleGenerateReport(index)}
-                                    disabled={
-                                      row.endDate === null ||
-                                      Number(row.duration) === 0
-                                    }
-                                  >
-                                    Report
-                                  </Button>
-                                </span>
-                              </Tooltip>
-                            )}
-                            {workflow && (
-                              <Box sx={{ mt: 0.5 }}>
-                                <ReportStageButton
-                                  compact
-                                  report={reportForRow(
-                                    workflow.reports,
-                                    row.id,
-                                    workflow.toPrepare,
-                                  )}
-                                  me={workflow.me}
-                                  release={workflow.release}
-                                  jcNumber={jcNumber}
-                                  onChanged={refreshWorkflow}
-                                  onGenerateDraft={handleGenerateDraftFor}
-                                />
-                              </Box>
-                            )}
+                            {reportCell(row, index)}
                           </TableCell>
                         </TableRow>
                       ))}
@@ -1039,8 +1203,28 @@ export default function JCPreview({
             </>
           )}
 
+        </Box>
+
         {/* Buttons for Edit/Update, View History, Download, and Close */}
-        <Box sx={{ display: "flex", justifyContent: "center", mt: 3 }}>
+        <Box
+          sx={{
+            position: "sticky",
+            bottom: 0,
+            zIndex: 3,
+            display: "flex",
+            justifyContent: "center",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 0.5,
+            pt: 1.25,
+            px: 1,
+            bgcolor: "rgba(255,255,255,0.92)",
+            backdropFilter: "blur(6px)",
+            borderTop: "1px solid",
+            borderColor: "divider",
+            boxShadow: "0 -2px 10px rgba(0,0,0,0.06)",
+          }}
+        >
           <Tooltip
             title={
               isClosedJc && !canEditClosed
@@ -1050,16 +1234,9 @@ export default function JCPreview({
           >
             <span>
               <Button
-                sx={{
-                  borderRadius: 3,
-                  mx: 0.5,
-                  mb: 1,
-                  bgcolor: "orange",
-                  color: "white",
-                  borderColor: "black",
-                }}
+                sx={{ borderRadius: 3, mx: 0.5, mb: 1, bgcolor: BRAND, "&:hover": { bgcolor: "#002244" } }}
                 variant="contained"
-                color="primary"
+                startIcon={<EditIcon />}
                 onClick={onEditJC}
                 disabled={disableEditButton}
               >
@@ -1070,15 +1247,9 @@ export default function JCPreview({
 
           {/* View History Button */}
           <Button
-            sx={{
-              borderRadius: 3,
-              mx: 0.5,
-              mb: 1,
-              bgcolor: "orange",
-              color: "white",
-              borderColor: "black",
-            }}
-            variant="contained"
+            sx={{ borderRadius: 3, mx: 0.5, mb: 1, color: BRAND, borderColor: BRAND }}
+            variant="outlined"
+            startIcon={<HistoryIcon />}
             onClick={() => setAuditHistoryOpen(true)}
           >
             View Change Log
@@ -1088,16 +1259,9 @@ export default function JCPreview({
           {editJc ? <JobCardComponent id={jcId} /> : null}
 
           <Button
-            sx={{
-              borderRadius: 3,
-              mx: 0.5,
-              mb: 1,
-              bgcolor: "orange",
-              color: "white",
-              borderColor: "black",
-            }}
-            variant="contained"
-            color="primary"
+            sx={{ borderRadius: 3, mx: 0.5, mb: 1, color: "text.secondary" }}
+            variant="text"
+            startIcon={<CloseIcon />}
             onClick={() => onClose()}
           >
             Close
@@ -1118,6 +1282,7 @@ export default function JCPreview({
         allEutRows={pendingReportData?.eutRows || []}
         eutMatch={pendingReportData?.eutMatch || "serial"}
         testDetailId={pendingReportData?.currentTestRow?.id || null}
+        reportData={pendingReportData}
         onPreview={
           pendingReportData
             ? (cfg) => buildDraft(cfg).then((r) => r.blob)
@@ -1156,6 +1321,61 @@ export default function JCPreview({
           title="Attached Document"
         />
       )}
+
+      {/* R&D test: no report needed */}
+      <Dialog open={!!deleteFor} onClose={() => !deleting && setDeleteFor(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Delete report {deleteFor?.reportNumber || ""}?</DialogTitle>
+        <DialogContent>
+          <Alert severity="error" sx={{ mb: 2 }}>
+            This deletes the report of test row{(deleteFor?.testIds || []).length > 1 ? "s" : ""}{" "}
+            {(deleteFor?.testIds?.length ? deleteFor.testIds : [deleteFor?.testDetailId]).map(rowNoOf).filter((n) => n > 0).join(", ")}: all its Word drafts,
+            its history and checklist ticks, the text saved in the report builder, and all its uploaded photos and graphs. It can't be undone.
+            The test rows then show Report again, to prepare the report from the start.
+          </Alert>
+          <TextField
+            fullWidth
+            autoFocus
+            size="small"
+            label={`Type ${deleteWord} to confirm`}
+            value={deleteTyped}
+            onChange={(e) => setDeleteTyped(e.target.value)}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteFor(null)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button color="error" variant="contained" disabled={deleting || deleteTyped.trim() !== deleteWord} onClick={deleteReport}>
+            {deleting ? "Deleting..." : "Delete the report"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={!!noReportFor} onClose={() => setNoReportFor(null)} maxWidth="xs" fullWidth>
+        <DialogTitle>No report needed (R&amp;D)</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ mb: 1.5 }}>
+            {noReportFor?.testName || "This test"}: no test report will be prepared. It is left out of the reports to prepare and of
+            "Final report issued for every test", so the job card can close without it.
+          </Typography>
+          <TextField
+            label="Remark / reason (optional)"
+            value={noReportReason}
+            onChange={(e) => setNoReportReason(e.target.value)}
+            fullWidth
+            multiline
+            minRows={2}
+            autoFocus
+            inputProps={{ maxLength: 1000 }}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setNoReportFor(null)}>Cancel</Button>
+          <Button variant="contained" color="secondary" onClick={() => saveNoReport(noReportFor, true, noReportReason)}>
+            Mark no report
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Audit History Dialog */}
       <AuditHistoryDialog

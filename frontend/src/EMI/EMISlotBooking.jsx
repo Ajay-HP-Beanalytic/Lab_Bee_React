@@ -20,6 +20,7 @@ import {
 import CalendarMonthIcon from "@mui/icons-material/CalendarMonth";
 import GridOnIcon from "@mui/icons-material/GridOn";
 import ChamberGridView from "../Slotbook/ChamberGridView";
+import ChamberDisplayFilter, { useHiddenChambers } from "../Slotbook/ChamberDisplayFilter";
 import {
   useContext,
   useRef,
@@ -319,31 +320,34 @@ const EMISlotBooking = () => {
     loadAllEMIData();
   }, [loadAllEMIData]);
 
-  // Update filtered events when search or events change
+  // Chambers not shown (one shared list, see ChamberDisplayFilter)
+  const [hiddenChambers, setHiddenChambers] = useHiddenChambers("emi");
+  const visibleEmiResources = useMemo(() => {
+    const shown = emiResourcesList.filter((r) => !hiddenChambers.includes(r.title));
+    const q = searchInputTextOfSlot.trim().toLowerCase();
+    if (!q) return shown;
+    // a search shows the chambers whose name matches, or that have a matching booking
+    return shown.filter((r) => r.title.toLowerCase().includes(q) || filteredEventsList.some((e) => e.resourceId === r.resourceId));
+  }, [emiResourcesList, hiddenChambers, searchInputTextOfSlot, filteredEventsList]);
+
+  // Update filtered events when search, events or the chambers shown change: a search finds
+  // chambers by name (with all their bookings) and bookings by company, customer, test,
+  // standard, booked by, remarks or booking id
   useEffect(() => {
-    const filterEvents = () => {
-      if (!searchInputTextOfSlot.trim()) {
-        setFilteredEventsList(emiEventsList);
-        return;
-      }
-
-      const filtered = emiEventsList.filter(
-        (event) =>
-          event.title
-            ?.toLowerCase()
-            .includes(searchInputTextOfSlot.toLowerCase()) ||
-          event.company_name
-            ?.toLowerCase()
-            .includes(searchInputTextOfSlot.toLowerCase()) ||
-          event.customer_name
-            ?.toLowerCase()
-            .includes(searchInputTextOfSlot.toLowerCase()),
-      );
-      setFilteredEventsList(filtered);
-    };
-
-    filterEvents();
-  }, [searchInputTextOfSlot, emiEventsList]);
+    const shownIds = new Set(emiResourcesList.filter((r) => !hiddenChambers.includes(r.title)).map((r) => r.resourceId));
+    const onShown = emiEventsList.filter((e) => shownIds.has(e.resourceId));
+    const q = searchInputTextOfSlot.trim().toLowerCase();
+    if (!q) {
+      setFilteredEventsList(onShown);
+      return;
+    }
+    const has = (...v) => v.some((x) => String(x ?? "").toLowerCase().includes(q));
+    setFilteredEventsList(
+      onShown.filter((e) =>
+        has(e.chamber_allotted, e.title, e.fullTitle, e.company_name, e.customer_name, e.test_name, e.test_standard, e.slotBookedBy, e.remarks, e.id),
+      ),
+    );
+  }, [searchInputTextOfSlot, emiEventsList, emiResourcesList, hiddenChambers]);
 
   // Watch for datetime changes and calculate duration
   // const watchManualSlotDuration = watch("manualSlotDuration");
@@ -924,12 +928,18 @@ const EMISlotBooking = () => {
         >
           <Box sx={{ flex: 1, minWidth: 200 }}>
             <SearchBar
-              placeholder="Search bookings..."
+              placeholder="Search chamber, company, test, booked by..."
               searchInputText={searchInputTextOfSlot}
               onChangeOfSearchInput={handleSearchChange}
               onClearSearchInput={handleClearSearch}
             />
           </Box>
+          <ChamberDisplayFilter
+            lab="emi"
+            chambers={emiResourcesList.map((r) => ({ key: r.title, label: r.title }))}
+            hidden={hiddenChambers}
+            onSaved={setHiddenChambers}
+          />
           <Tooltip title="Color code info" arrow>
             <IconButton
               color="primary"
@@ -958,7 +968,7 @@ const EMISlotBooking = () => {
         {/* ── Views ───────────────────────────────────────────────────────── */}
         {viewMode === "grid" ? (
           <ChamberGridView
-            resources={emiResourcesList.map((r) => ({
+            resources={visibleEmiResources.map((r) => ({
               id: r.resourceId,
               title: r.title,
             }))}
@@ -985,7 +995,7 @@ const EMISlotBooking = () => {
             <Calendar
               localizer={localizer}
               events={filteredEventsList}
-              resources={emiResourcesList}
+              resources={visibleEmiResources}
               resourceIdAccessor="resourceId"
               resourceTitleAccessor="title"
               toolbar={true}

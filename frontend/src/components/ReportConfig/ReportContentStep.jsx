@@ -24,8 +24,21 @@ import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import RestoreIcon from "@mui/icons-material/Restore";
 import PlaylistAddCheckIcon from "@mui/icons-material/PlaylistAddCheck";
-import { COLUMN_TEXT, FAMILIES, eutRowsOf, specsFor, withFamily } from "../../Reports/reportLayouts";
+import {
+  COLUMN_TEXT,
+  DATA_PAGE_MODES,
+  FAMILIES,
+  customTablesOf,
+  dataPageModeOf,
+  eutRowsOf,
+  firstColumnOf,
+  reportBatches,
+  specsFor,
+  withFamily,
+} from "../../Reports/reportLayouts";
 import SectionCard from "./SectionCard";
+import BoldTextField from "../BoldTextField";
+import RichTextEditor from "../RichTextEditor";
 
 const HINT = {
   eutSerial: "Serial numbers, or Refer Table-02",
@@ -165,6 +178,10 @@ export default function ReportContentStep({ value, onChange, eutRows = [], allEu
   const family = FAMILIES[value.family] || FAMILIES.general;
   const columns = family.columns.filter((c) => c !== "chamber");
   const setRow = (i, patch) => onChange({ ...value, rows: value.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) });
+  // the report's own tables (the family's Table 04 until the list is edited)
+  const tables = customTablesOf(value);
+  const setTables = (list) => onChange({ ...value, tables: list });
+  const setTable = (k, patch) => setTables(tables.map((t, x) => (x === k ? { ...t, ...patch } : t)));
   const addRow = () => {
     const last = value.rows[value.rows.length - 1] || {};
     onChange({
@@ -293,6 +310,19 @@ export default function ReportContentStep({ value, onChange, eutRows = [], allEu
       <SectionCard
         title="Table 03 - tests conducted"
         subtitle="One row per test. Split a test into more rows when the report lists its parts (e.g. IP68: Dust Test (IP6X) and Water Test (IPX8)). The chamber column is filled from the chambers picked in Report Info."
+        action={
+          <TextField
+            select
+            size="small"
+            label="First column"
+            value={firstColumnOf(value)}
+            onChange={(e) => onChange({ ...value, firstColumn: e.target.value })}
+            sx={{ minWidth: 200 }}
+          >
+            <MenuItem value="sno">S. No. (1., 2. ...)</MenuItem>
+            <MenuItem value="batch">Batch’s (Batch-01, Batch-02 ...)</MenuItem>
+          </TextField>
+        }
       >
         {value.rows.map((row, i) => (
           <Paper key={i} variant="outlined" sx={{ p: 1.5, mb: 1.5, bgcolor: "#fafbfc" }}>
@@ -308,8 +338,14 @@ export default function ReportContentStep({ value, onChange, eutRows = [], allEu
               />
             </Stack>
             <Grid container spacing={1.5}>
-              {columns.map((c) => (
-                <Grid item xs={12} sm={c === "profile" || c === "observation" || c === "test" ? 6 : 3} key={c}>
+              {columns.map((c) =>
+                c === "observation" ? (
+                  // formatted observation (bold / italic / underline / lists), printed as typed
+                  <Grid item xs={12} sm={6} key={c}>
+                    <RichTextEditor compact label={COLUMN_TEXT[c]} value={row[c] || ""} minHeight={40} onChange={(html) => setRow(i, { [c]: html })} />
+                  </Grid>
+                ) : (
+                <Grid item xs={12} sm={c === "profile" || c === "test" ? 6 : 3} key={c}>
                   <TextField
                     fullWidth
                     size="small"
@@ -325,7 +361,8 @@ export default function ReportContentStep({ value, onChange, eutRows = [], allEu
                     }}
                   />
                 </Grid>
-              ))}
+                )
+              )}
               {family.specs && (
                 <>
                   <Grid item xs={12} sm={5}>
@@ -372,49 +409,98 @@ export default function ReportContentStep({ value, onChange, eutRows = [], allEu
       </SectionCard>
 
       <SectionCard
-        title="Table 04 (optional)"
-        subtitle="Printed when it has rows."
+        title="Your own tables (optional)"
+        subtitle="Printed after Table 03, numbered on from it (Table 04, Table 05 ...), each one when it has rows."
         action={
-          value.table3 ? (
-            <Button size="small" color="error" onClick={() => onChange({ ...value, table3: null })}>
-              Remove
-            </Button>
-          ) : (
-            <Button size="small" startIcon={<AddIcon />} onClick={() => onChange({ ...value, table3: { title: "Table 04: ", headers: "Nomenclature | After Test Observation", rows: "" } })}>
-              Add Table 04
-            </Button>
-          )
+          <Button
+            size="small"
+            startIcon={<AddIcon />}
+            onClick={() => setTables([...tables, { title: "", headers: "Nomenclature | After Test Observation", rows: "", serial: true }])}
+          >
+            Add a table
+          </Button>
         }
       >
-        {value.table3 && (
-          <Grid container spacing={1.5}>
-            <Grid item xs={12} sm={6}>
-              <TextField fullWidth size="small" label="Title" value={value.table3.title || ""} onChange={(e) => onChange({ ...value, table3: { ...value.table3, title: e.target.value } })} />
-            </Grid>
-            <Grid item xs={12} sm={6}>
-              <TextField
-                fullWidth
-                size="small"
-                label="Column headings (separated by |)"
-                value={value.table3.headers || ""}
-                onChange={(e) => onChange({ ...value, table3: { ...value.table3, headers: e.target.value } })}
-              />
-            </Grid>
-            <Grid item xs={12}>
-              <TextField
-                fullWidth
-                multiline
-                minRows={3}
-                size="small"
-                label="Rows - one per line, cells separated by |"
-                placeholder={"Samples of chromatised Plate | No Corrosion Observed"}
-                value={value.table3.rows || ""}
-                onChange={(e) => onChange({ ...value, table3: { ...value.table3, rows: e.target.value } })}
-              />
-            </Grid>
-          </Grid>
+        {tables.length === 0 && (
+          <Typography variant="caption" color="text.secondary">
+            None. Add one for e.g. after test observations per item, or the batches with their quantity and serial numbers.
+          </Typography>
         )}
+        {tables.map((t, k) => (
+          <Paper key={k} variant="outlined" sx={{ p: 1.5, mb: 1.5, bgcolor: "#fafbfc" }}>
+            <Stack direction="row" alignItems="center" sx={{ mb: 1 }}>
+              <Typography variant="subtitle2" sx={{ flex: 1 }}>
+                Table {String(k + 4).padStart(2, "0")}
+              </Typography>
+              <RowButtons index={k} count={tables.length} onMove={(at, d) => setTables(moved(tables, at, d))} onRemove={(at) => setTables(tables.filter((_, x) => x !== at))} />
+            </Stack>
+            <Grid container spacing={1.5}>
+              <Grid item xs={12} sm={5}>
+                <TextField
+                  fullWidth
+                  size="small"
+                  label="Title (the number is added)"
+                  placeholder="e.g. After Test Observation details"
+                  value={t.title || ""}
+                  onChange={(e) => setTable(k, { title: e.target.value })}
+                />
+              </Grid>
+              <Grid item xs={12} sm={5}>
+                <TextField
+                  fullWidth
+                  size="small"
+                  label="Column headings (separated by |)"
+                  value={t.headers || ""}
+                  onChange={(e) => setTable(k, { headers: e.target.value })}
+                />
+              </Grid>
+              <Grid item xs={12} sm={2}>
+                <FormControlLabel
+                  control={<Checkbox size="small" checked={t.serial !== false} onChange={(e) => setTable(k, { serial: e.target.checked })} />}
+                  label="S. No. column"
+                />
+              </Grid>
+              <Grid item xs={12}>
+                <BoldTextField
+                  fullWidth
+                  multiline
+                  minRows={3}
+                  size="small"
+                  helperText="Select words and press B to print them bold"
+                  label="Rows - one per line, cells separated by |"
+                  placeholder={"Batch-01 | 10 | 082 to 088 & 090 to 092"}
+                  value={t.rows || ""}
+                  onChange={(e) => setTable(k, { rows: e.target.value })}
+                />
+              </Grid>
+            </Grid>
+          </Paper>
+        ))}
       </SectionCard>
+
+      {family.dataPage && (
+        <SectionCard title="Test data table before the graphs">
+          <TextField
+            select
+            fullWidth
+            size="small"
+            label="TEST DESCRIPTION and UNITS UNDER TEST tables"
+            value={dataPageModeOf(value)}
+            onChange={(e) => onChange({ ...value, graphDataPage: e.target.value })}
+            helperText={
+              reportBatches(value).length
+                ? "Batches: each batch's data table shows its own test dates, profile and units. Add each batch's graphs under it in the Graphs step."
+                : "Printed above the first graph image."
+            }
+          >
+            {DATA_PAGE_MODES.map(([k, label]) => (
+              <MenuItem key={k} value={k}>
+                {label}
+              </MenuItem>
+            ))}
+          </TextField>
+        </SectionCard>
+      )}
 
       {family.graph && (
         <SectionCard title="Note under the graph">

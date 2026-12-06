@@ -27,6 +27,7 @@ import AppsIcon from "@mui/icons-material/Apps";
 import AssignmentTurnedInIcon from "@mui/icons-material/AssignmentTurnedIn";
 import { Source } from "@mui/icons-material";
 import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
+import ShowChartIcon from "@mui/icons-material/ShowChart";
 
 // Side-menu groups, in their usual order (a department's own group is shown first)
 export const MENU_GROUPS = [
@@ -128,6 +129,14 @@ export const MENU_ITEMS = [
     icon: <AssignmentTurnedInIcon />,
   },
   {
+    // a test graph picture from a CSV / Excel data file
+    key: "ts1_graph_maker",
+    label: "Graph Maker (Beta)",
+    path: "/ts1_graph_maker",
+    group: "ts1",
+    icon: <ShowChartIcon />,
+  },
+  {
     key: "ts1_slot_booking",
     label: "Slot Booking",
     path: "/slot_booking",
@@ -161,6 +170,14 @@ export const MENU_ITEMS = [
     path: "/jobcard_essentials",
     group: "ts1",
     icon: <NoteAddIcon />,
+  },
+  {
+    // job card checklist and other job card settings: the Lab Manager and Administration
+    key: "ts1_jc_settings",
+    label: "JC Settings",
+    path: "/jc_settings",
+    group: "ts1",
+    icon: <TuneIcon />,
   },
 
   {

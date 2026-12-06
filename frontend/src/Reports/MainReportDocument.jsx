@@ -9,7 +9,7 @@ import { createTestDetailsInfoTable } from "./TestDetailsInfoTable";
 import { testPhotoParts } from "./CompleteTestImages";
 import { graphBlocks } from "./TestGraphImages";
 import { endOfTheReportLine } from "./EndOfReportText";
-import { tableNumbering } from "./Report_Functions/docxHelpers";
+import { pageBreakParagraph, tableNumbering } from "./Report_Functions/docxHelpers";
 import { embedDocuments } from "./Report_Functions/embeddedDocuments";
 
 /**
@@ -58,14 +58,23 @@ const pageMargins = {
  */
 export const reportFlow = async (comprehensiveData, reportConfig, embeds = []) => {
   const flow = [];
-  const add = (landscape, children, newPage = false) => {
+  // A new page on a page of the same shape is a plain page break, which Delete / Backspace takes
+  // out in Word. A section (break) only where the page turns (portrait / landscape) and for a
+  // Word file put in as it is (ownSection).
+  const add = (landscape, children, newPage = false, ownSection = false) => {
     if (!children.length) return;
     const last = flow[flow.length - 1];
-    if (last && last.landscape === landscape && !newPage) last.children.push(...children);
-    else {
-      // the new section starts a page anyway: no page break left before it (no blank page)
+    const sameShape = last && last.landscape === landscape && !last.ownSection && !ownSection;
+    if (sameShape) {
+      const endsInBreak = last.children[last.children.length - 1]?.lbPageBreak;
+      if (newPage && !endsInBreak && !children[0]?.lbPageBreak) last.children.push(pageBreakParagraph());
+      last.children.push(...children);
+    } else {
+      // the new section starts a page anyway: no page break left before or after it (no blank page)
       if (last && last.children.length > 1 && last.children[last.children.length - 1]?.lbPageBreak) last.children.pop();
-      flow.push({ landscape, children: [...children] });
+      const body = [...children];
+      while (body.length > 1 && body[0]?.lbPageBreak) body.shift();
+      flow.push({ landscape, children: body, ownSection });
     }
   };
 
@@ -91,11 +100,11 @@ export const reportFlow = async (comprehensiveData, reportConfig, embeds = []) =
     for (const b of blocks) {
       if (b.group === part.group) {
         placed.add(b);
-        add(b.landscape, b.children, b.newPage);
+        add(b.landscape, b.children, b.newPage, b.document);
       }
     }
   }
-  for (const b of blocks) if (!placed.has(b)) add(b.landscape, b.children, b.newPage);
+  for (const b of blocks) if (!placed.has(b)) add(b.landscape, b.children, b.newPage, b.document);
 
   add(false, endOfTheReportLine());
   return flow;
@@ -139,19 +148,22 @@ export const GenerateReportDocument = async (comprehensiveData, reportConfig = {
         default: {
           // Calibri, as in the lab's reports
           document: { run: { font: "Calibri", size: 22 } },
-          heading2: { run: { font: "Calibri", size: 24, bold: true, color: "000000" } },
+          // table titles ("Table 01: ..."): 11 pt bold, as in the lab's reports
+          heading2: { run: { font: "Calibri", size: 22, bold: true, color: "000000" } },
         },
       },
-      sections: flow.map(({ landscape, children }) => ({
+      sections: flow.map(({ landscape, children }, i) => ({
         properties: {
           page: {
             margin: pageMargins,
             ...(landscape ? { size: { orientation: "landscape" } } : {}),
           },
         },
-        headers: {
-          default: createHeader(isNABL, beaLogoBase64, config.testCode, config.testReportNumber, config.ulrNumber, isDraft),
-        },
+        // A header where the page turns (portrait / landscape), as wide as that page: the
+        // sections after it of the same shape use it (linked to previous in Word)
+        ...(i === 0 || flow[i - 1].landscape !== landscape
+          ? { headers: { default: createHeader(isNABL, beaLogoBase64, config.testCode, config.testReportNumber, config.ulrNumber, isDraft, landscape) } }
+          : {}),
         footers: { default: createFooter(config.docControl) },
         children,
       })),

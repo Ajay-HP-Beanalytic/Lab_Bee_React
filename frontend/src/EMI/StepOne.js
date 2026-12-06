@@ -15,6 +15,7 @@ import RenderComponents from "../functions/RenderComponents";
 import RenderTable from "../functions/RenderTable";
 import useEMIStore from "./EMIStore";
 import EMIJCConformity from "./emiJcConformity";
+import CompanyPicker from "../components/CompanyPicker";
 
 export default function EMIJCStepOne() {
   const theme = useTheme();
@@ -240,6 +241,18 @@ export default function EMIJCStepOne() {
           justifyContent="center"
           sx={{ padding: "10px" }}
         >
+          {/* Saved companies: fills the company name and address */}
+          <Grid item xs={12}>
+            <CompanyPicker
+              name={stepOneFormValues.companyName}
+              address={stepOneFormValues.companyAddress}
+              onPick={(c) => {
+                setValue("companyName", c.name, { shouldDirty: true });
+                setValue("companyAddress", c.address, { shouldDirty: true });
+              }}
+            />
+          </Grid>
+
           <Grid item xs={12} sm={6} md={6}>
             <RenderComponents
               fields={fieldsToBeFilledByCustomerPartOne}

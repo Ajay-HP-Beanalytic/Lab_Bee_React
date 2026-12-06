@@ -13,6 +13,7 @@ import { DatePicker, DateTimePicker, TimePicker } from "@mui/x-date-pickers";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import dayjs from "dayjs";
+import RichTextEditor from "./RichTextEditor";
 
 /**
  * Zustand-based Form Fields Renderer
@@ -120,6 +121,20 @@ const RenderFormFields = ({ fields, store }) => {
                 inputProps={field.inputProps || {}}
                 sx={{ mb: "10px", padding: "2px", width: fieldWidth }}
               />
+            );
+
+          case "richText":
+            // formatted text: bold / italic / underline / lists, stored as HTML
+            return (
+              <Box key={field.name} sx={{ mb: "10px", padding: "2px", width: fieldWidth }}>
+                <RichTextEditor
+                  label={field.label}
+                  value={value || ""}
+                  onChange={setValue}
+                  disabled={field.disabled || false}
+                  minHeight={(field.rows || 4) * 24}
+                />
+              </Box>
             );
 
           case "textArea":

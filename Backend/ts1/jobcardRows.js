@@ -84,6 +84,26 @@ function checkCanEdit(jobcard, access) {
   }
 }
 
+// "Test Started By" / "Test Ended By": a user may only enter their own name in an empty
+// field; once saved, only the Lab Manager or Administration can change it.
+const PERSON_FIELDS = { testStartedBy: "Test Started By", testEndedBy: "Test Ended By" };
+const canSetAnyName = (access) => !!access?.isAdmin || access?.role === "Lab Manager";
+function checkPersonFields(access, spec, old, values, row) {
+  if (canSetAnyName(access)) return;
+  const test = String(row.testName || old?.testName || "").trim() || "a test";
+  for (const [field, label] of Object.entries(PERSON_FIELDS)) {
+    const now = values[spec.fields.indexOf(field)];
+    const was = String(old?.[field] ?? "").trim();
+    if (now === was) continue;
+    if (was) {
+      throw fail(403, `"${label}" of ${test} is already saved as ${was}. Only the Lab Manager or Administration can change it.`);
+    }
+    if (now !== String(access.user?.name || "").trim()) {
+      throw fail(403, `You can only enter your own name in "${label}" (${test}).`);
+    }
+  }
+}
+
 async function audit(conn, access, jcNumber, table, recordId, field, action, oldValue, newValue) {
   await conn.query(
     `INSERT INTO ts1_job_card_audit_trail
@@ -132,6 +152,7 @@ async function saveTable(conn, access, jcNumber, key, rows) {
     const old = seen.has(id) ? null : byId.get(id); // a repeated id is a new row
     seen.add(id);
     const values = spec.fields.map((f) => clean(spec, f, row[f]));
+    if (key === "testDetails") checkPersonFields(access, spec, old, values, row);
     if (old) {
       const diffs = spec.fields.filter((f, i) => !same(spec, f, old[f], values[i]));
       if (diffs.length) {
@@ -197,4 +218,4 @@ async function saveRows(pool, access, jcNumber, payload) {
   }
 }
 
-module.exports = { TABLES, saveRows, jobcardUser, checkCanEdit, canEditClosed, canReopenClosed, fail };
+module.exports = { TABLES, saveRows, jobcardUser, checkCanEdit, canEditClosed, canReopenClosed, canSetAnyName, fail };
