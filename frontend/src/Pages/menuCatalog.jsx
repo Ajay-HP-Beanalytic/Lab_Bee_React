@@ -131,7 +131,7 @@ export const MENU_ITEMS = [
   {
     // a test graph picture from a CSV / Excel data file
     key: "ts1_graph_maker",
-    label: "Graph Maker",
+    label: "Graph Maker (Beta)",
     path: "/ts1_graph_maker",
     group: "ts1",
     icon: <ShowChartIcon />,
