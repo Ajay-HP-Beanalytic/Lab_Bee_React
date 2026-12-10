@@ -30,6 +30,7 @@ import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
 import SmartToyIcon from "@mui/icons-material/SmartToy";
 import CompareArrowsIcon from "@mui/icons-material/CompareArrows";
 import ShowChartIcon from "@mui/icons-material/ShowChart";
+import TableChartIcon from "@mui/icons-material/TableChart";
 
 // Side-menu groups, in their usual order (a department's own group is shown first)
 export const MENU_GROUPS = [
@@ -295,6 +296,22 @@ export const MENU_ITEMS = [
     icon: <CompareArrowsIcon />,
   },
 ];
+
+/**
+ * Other access, not side-menu items: ticked per department / role in Users & Access like the
+ * menu items (same keys list in Backend access/accessControl.js MENU_KEYS). Check with hasAccess.
+ */
+export const ACCESS_ITEMS = [
+  {
+    key: "ts1_jc_test_tables",
+    label: "TS1 job card: EUT & test tables + edit",
+    hint: "See the EUT Details, Test Details and Tests Performed tables in the TS1 job card preview, and edit the job card (Edit button and the report buttons on test rows)",
+    icon: <TableChartIcon />,
+  },
+];
+
+// May this user see an ACCESS_ITEMS item? (Administration always may)
+export const hasAccess = (access, key) => !!access?.isAdmin || !!access?.menus?.includes(key);
 
 const BY_SEGMENT = new Map();
 for (const item of MENU_ITEMS) {

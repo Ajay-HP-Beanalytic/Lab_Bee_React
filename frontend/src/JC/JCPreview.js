@@ -76,6 +76,7 @@ import {
   uploadReportFile,
 } from "./ReportWorkflow/reportWorkflow";
 import { canEditClosedJobcard } from "./jcPermissions";
+import { hasAccess } from "../Pages/menuCatalog";
 
 const Transition = forwardRef(function Transition(props, ref) {
   return <Slide direction="up" ref={ref} {...props} />;
@@ -233,14 +234,14 @@ export default function JCPreview({
     }
   };
 
-  const isTS1Testing = loggedInUserDepartment === "TS1 Testing";
-  const isReportsAndScrutiny = loggedInUserDepartment === "Reports & Scrutiny";
   const isAdminOrAccounts =
     loggedInUserDepartment === "Administration" ||
     loggedInUserDepartment === "Accounts";
   const isLabManager = loggedInUserRole === "Lab Manager";
-  const canEditJC =
-    isLabManager || isAdminOrAccounts || isReportsAndScrutiny || isTS1Testing;
+  // EUT / test tables and editing: ticked per department or role in Users & Access (Other access)
+  const canSeeTestTables = hasAccess(access, "ts1_jc_test_tables");
+  // Editing goes with the same tick as the tables (Users & Access, Other access)
+  const canEditJC = isLabManager || canSeeTestTables;
   // A closed job card: Administration, the Lab Manager, Accounts, Reports and Quality may edit it
   // (the server checks this too)
   const canEditClosed = canEditClosedJobcard({
@@ -1059,7 +1060,7 @@ export default function JCPreview({
         )}
 
         {jcCategory === "TS1" &&
-          (isTS1Testing || isReportsAndScrutiny || isAdminOrAccounts) && (
+          canSeeTestTables && (
             <>
               {eutRows && eutRows.length > 0 && (
                 <TableContainer

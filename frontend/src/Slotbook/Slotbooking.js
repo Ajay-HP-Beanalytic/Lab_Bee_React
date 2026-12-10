@@ -639,6 +639,8 @@ export default function Slotbooking() {
               startAccessor="start"
               endAccessor="end"
               onSelectSlot={handleSelectSlot}
+              // a set height: in Week / Day the time slots scroll under the chamber and date headers
+              style={{ height: 600 }}
             />
           </div>
         )}

@@ -27,6 +27,9 @@ const MENU_KEYS = [
   "nabl_scope", "test_types", "test_pricing", "chamber_specs", "test_durations",
   "projects",
   "user_management", "ai_compare",
+  // Not side-menu items: other things a department / role may see, ticked in the same table
+  // (frontend menuCatalog.jsx ACCESS_ITEMS)
+  "ts1_jc_test_tables",
 ];
 const MENU_GROUPS = ["general", "sales", "ts1", "ts2", "setup", "projects", "admin"];
 const ENQUIRY_SCOPES = ["all", "TS1", "TS2", "none"];
@@ -110,6 +113,9 @@ const NEW_MENUS = [
   ["ts2_jc_allocation", ["TS2 Testing"]],
   // JC Settings: the Lab Manager (Administration always has every menu)
   ["ts1_jc_settings", [], ["Lab Manager"]],
+  // The EUT / test tables in the TS1 job card preview: the departments that saw them before it
+  // could be ticked (Administration always sees them)
+  ["ts1_jc_test_tables", ["TS1 Testing", "Reports & Scrutiny", "Accounts"]],
 ];
 // New items given once to everyone who has another item: [key, copied from]
 const COPIED_MENUS = [

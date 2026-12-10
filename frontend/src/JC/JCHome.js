@@ -21,7 +21,7 @@ import axios from "axios";
 import { getCurrentMonthYear } from "../functions/UtilityFunctions";
 import { DataGrid } from "@mui/x-data-grid";
 import DateRangeFilter from "../common/DateRangeFilter";
-import JobcardSearch from "../components/JobcardSearch";
+import JobcardSearch, { searchPeriod } from "../components/JobcardSearch";
 import dayjs from "dayjs";
 import EmptyCard from "../common/EmptyCard";
 import Loader from "../common/Loader";
@@ -68,7 +68,6 @@ export default function JCHome() {
   const [availableYears, setAvailableYears] = useState([]);
   const [availableMonths, setAvailableMonths] = useState([]);
 
-  // eslint-disable-next-line no-unused-vars
   const [selectedJCDateRange, setSelectedJCDateRange] = useState(null);
 
   // Search of all job cards (any month): null = not searching, the month view is shown
@@ -636,11 +635,13 @@ export default function JCHome() {
   const handleYearOfJC = (event) => {
     const newYear = event.target.value;
     setJCYear(newYear);
+    setSelectedJCDateRange(null); // the month view again (and the search follows it)
     // Month update will be handled by useEffect above
   };
 
   const handleMonthOfJC = (event) => {
     setJCMonth(event.target.value);
+    setSelectedJCDateRange(null);
   };
 
   const openSelectedRowJCData = (item) => {
@@ -694,6 +695,8 @@ export default function JCHome() {
   };
 
   // Search results of all job cards (null: back to the month view)
+  // The search looks in the period shown: the date range if one is picked, else the month
+  const jcSearchPeriod = searchPeriod(jcYear, jcMonth, selectedJCDateRange);
   const onSearchResults = (rows, info = null) => {
     setSearchResults(rows);
     setSearchInfo(rows ? info : null);
@@ -903,16 +906,16 @@ export default function JCHome() {
           </Grid>
 
           <Grid item xs={12} md={4} container justifyContent="flex-end">
-            <JobcardSearch lab="ts1" onResults={onSearchResults} onSearching={setSearching} />
+            <JobcardSearch lab="ts1" period={jcSearchPeriod} onResults={onSearchResults} onSearching={setSearching} />
           </Grid>
         </Grid>
         {(searching || searchInfo) && (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
             {searching
-              ? "Searching all job cards..."
+              ? `Searching the job cards of ${jcSearchPeriod?.label || "this period"}...`
               : searchInfo.error
                 ? "The search failed. Try again."
-                : `Search results from all months: ${searchResults.length}${searchInfo.more ? "+ (showing the latest 300)" : ""} job card(s) for "${searchInfo.query}". Clear the search to go back to the month view.`}
+                : `Search results in ${jcSearchPeriod?.label || "this period"}: ${searchResults.length}${searchInfo.more ? "+ (showing the latest 300)" : ""} job card(s) for "${searchInfo.query}". Clear the search to see every job card of the period.`}
           </Typography>
         )}
 
