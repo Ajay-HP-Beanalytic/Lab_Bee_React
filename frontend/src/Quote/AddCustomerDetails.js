@@ -395,15 +395,17 @@ export default function AddCustomerDetails() {
 
   // Function to delete the particular chamber data from the table:
   const deleteSelectedCustomerDetails = () => {
-    fetch(`${serverBaseAddress}/api/getCompanyDetails/${deleteItemId}`, {
-      method: "DELETE",
-    })
+    // axios: sends the login cookie (fetch does not, when the server is on another address)
+    axios
+      .delete(`${serverBaseAddress}/api/getCompanyDetails/${deleteItemId}`)
       .then((res) => {
         if (res.status === 200) {
           const updatedCompaniesList = companiesList.filter(
             (item) => item.id !== deleteItemId,
           );
           setCompaniesList(updatedCompaniesList);
+          // the table shows the filtered list: take the row out there too
+          setFilteredCompaniesList((rows) => rows.filter((item) => item.id !== deleteItemId));
           toast.success("Customer Data Deleted Successfully");
           handleCloseCustomerDetailDialog();
         } else {

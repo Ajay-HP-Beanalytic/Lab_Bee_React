@@ -155,6 +155,10 @@ export default function Quotation() {
     if (id) {
       setUpdatingQuote(true);
       axios.get(`${serverBaseAddress}/api/quotation/` + id).then((result) => {
+        if (!result.data?.[0]) {
+          toast.error("This quotation was not found. It may have been deleted.");
+          return;
+        }
         setCompanyName(result.data[0].company_name);
         setQuotationIDString(result.data[0].quotation_ids);
         setToCompanyAddress(result.data[0].company_address);
@@ -171,10 +175,17 @@ export default function Quotation() {
         setEditId(result.data[0].id);
         setQuoteCategory(result.data[0].quote_category);
         setQuoteVersion(result.data[0].quote_version);
-        setTableData(JSON.parse(result.data[0].tests));
+        let lines = [];
+        try {
+          lines = JSON.parse(result.data[0].tests || "[]");
+        } catch (e) {
+          lines = [];
+        }
+        setTableData(Array.isArray(lines) ? lines : []);
 
         setExistingQuoteId(result.data[0].quotation_ids);
-      });
+      })
+      .catch(() => toast.error("The quotation could not be loaded. Go back and try again."));
     }
 
     //Fetch companyIds from the table in order to autofill the data:
@@ -263,11 +274,16 @@ export default function Quotation() {
           setCompanyName(result.data[0].company_name);
           setToCompanyAddress(result.data[0].company_address);
           setKindAttention(result.data[0].contact_person);
-          setCustomerId(result.data[0].company_id);
           setCustomerEmail(result.data[0].customer_email);
           setCustomerContactNumber(result.data[0].customer_contact_number);
           setCustomerreferance(result.data[0].customer_referance);
-          setSelectedDate(formattedDate);
+          if (id) {
+            // an existing quotation keeps its date; its number gets the new company ID
+            setCompanyIdOf(result.data[0].company_id || "");
+          } else {
+            setCustomerId(result.data[0].company_id);
+            setSelectedDate(formattedDate);
+          }
         })
         .catch((error) => {
           console.log(error);
@@ -311,25 +327,19 @@ export default function Quotation() {
     setTableData(updatedData);
   };
 
-  // To handle company names field:
-  const handleCompanyNameChange = (e) => {
-    if (id) {
-      const arrayOfQuoteId = existingQuoteId.split("/");
-
-      let updatedArrayOfQuoteId = [];
-
-      updatedArrayOfQuoteId.push(arrayOfQuoteId[0]);
-      updatedArrayOfQuoteId.push(arrayOfQuoteId[1]);
-      updatedArrayOfQuoteId.push(e.target.value.toUpperCase());
-      updatedArrayOfQuoteId.push(arrayOfQuoteId.at(-1));
-
-      let result = updatedArrayOfQuoteId.join("/");
-
-      setExistingQuoteId(result);
+  // The company ID, and on an existing quotation the company ID part of its number
+  // (BEA/TS1/<company ID>/YYMMDD-NNN)
+  const setCompanyIdOf = (value) => {
+    const companyId = String(value || "").toUpperCase();
+    if (id && existingQuoteId) {
+      const parts = existingQuoteId.split("/");
+      setExistingQuoteId([parts[0], parts[1], companyId, parts.at(-1)].join("/"));
     }
-    const newCompanyName = e.target.value.toUpperCase();
-    setCustomerId(newCompanyName);
+    setCustomerId(companyId);
   };
+
+  // To handle company names field:
+  const handleCompanyNameChange = (e) => setCompanyIdOf(e.target.value);
 
   // To get the selected date and Time
   const handleQuoteGivenDateChange = (newDate) => {
@@ -386,7 +396,7 @@ export default function Quotation() {
       let newQuoteNumberStr = "";
       if (lastQuotationID) {
         // Extract year and month from the last quotation ID
-        const lastDatePart = lastQuotationID.split("/")[3].split("-")[0]; // Get YYMMDD part
+        const lastDatePart = String(lastQuotationID.split("/").at(-1) || "").split("-")[0]; // Get YYMMDD part
         const lastYearStr = lastDatePart.slice(0, 2); // First 2 digits (YY)
         const lastMonthStr = lastDatePart.slice(2, 4); // Next 2 digits (MM)
 
@@ -420,7 +430,7 @@ export default function Quotation() {
         newQuoteNumberStr = "001";
       }
 
-      const newQuoteId = `BEA/${catCode}/${customerId.toUpperCase()}/${newQuoteDate}-${newQuoteNumberStr}`;
+      const newQuoteId = `BEA/${catCode}/${(customerId || "").toUpperCase()}/${newQuoteDate}-${newQuoteNumberStr}`;
 
       // Set the quotation ID after fetching the last ID
       setQuotationIDString(newQuoteId);
@@ -454,7 +464,7 @@ export default function Quotation() {
 
         let newQuoteNumber = 1;
         if (lastQuotationID && lastQuotationID !== "BEA/TS//-000") {
-          const lastDatePart = lastQuotationID.split("/")[3].split("-")[0]; // Get YYMMDD part
+          const lastDatePart = String(lastQuotationID.split("/").at(-1) || "").split("-")[0]; // Get YYMMDD part
           const lastYearStr = lastDatePart.slice(0, 2); // First 2 digits (YY)
           const lastMonthStr = lastDatePart.slice(2, 4); // Next 2 digits (MM)
 
@@ -478,7 +488,7 @@ export default function Quotation() {
         }
 
         const newQuoteNumberStr = newQuoteNumber.toString().padStart(3, "0");
-        freshQuotationId = `BEA/${catCode}/${customerId.toUpperCase()}/${newQuoteDate}-${newQuoteNumberStr}`;
+        freshQuotationId = `BEA/${catCode}/${(customerId || "").toUpperCase()}/${newQuoteDate}-${newQuoteNumberStr}`;
 
         const submitResponse = await axios.post(
           `${serverBaseAddress}/api/quotation/` + editId,
@@ -594,7 +604,14 @@ export default function Quotation() {
         taxableAmount,
         totalAmountWords,
         quotationCreatedBy,
-        tableData,
+        // number cells are kept as typed while editing: saved as numbers, as before
+        tableData: tableData.map((row) => {
+          const out = { ...row };
+          for (const k of ["duration", "perUnitCharge", "amount"]) {
+            if (out[k] !== "" && out[k] !== null && out[k] !== undefined && !isNaN(Number(out[k]))) out[k] = Number(out[k]);
+          }
+          return out;
+        }),
         loggedInUser,
       };
 
@@ -633,7 +650,8 @@ export default function Quotation() {
           "Unable to create quotation due to system busy. Please try again.",
         );
       } else {
-        toast.error("Failed to create the quotation");
+        const reason = error.response?.data?.error || error.response?.data?.message || error.response?.data?.sqlMessage;
+        toast.error(`${editId ? "The changes could not be saved" : "The quotation could not be created"}${typeof reason === "string" ? `: ${reason}` : ""}`);
       }
       setIsSubmitting(false);
       return; // Don't navigate or clear form on error
@@ -652,33 +670,22 @@ export default function Quotation() {
   };
 
   // To update the amount cells based on the hours and unit per charge cells:
+  // Number cells keep the text as typed (so a cell can be emptied, or "1.5" typed); the
+  // amount follows duration x per unit charge when both are numbers
   const handleCellChange = (rowIndex, columnName, value) => {
-    // Clone the existing data to avoid mutating state directly
-    const updatedData = [...tableData];
-    const row = updatedData[rowIndex - 1];
-
-    // Check if the row exists in the array before trying to update it
-    if (row) {
+    const updatedData = tableData.map((row, i) => {
+      if (i !== rowIndex - 1) return row;
+      const next = { ...row, [columnName]: value };
       if (columnName === "duration" || columnName === "perUnitCharge") {
-        // Ensure that the value is numeric and not NaN
-        const numericValue = parseFloat(value);
-        if (!isNaN(numericValue)) {
-          row[columnName] = numericValue;
-
-          // Calculate the amount based on the duration and unit per charge
-          const duration = parseFloat(row.duration);
-          const perUnitCharge = parseFloat(row.perUnitCharge);
-          if (!isNaN(duration) && !isNaN(perUnitCharge)) {
-            row.amount = duration * perUnitCharge;
-          }
+        const duration = parseFloat(next.duration);
+        const perUnitCharge = parseFloat(next.perUnitCharge);
+        if (!isNaN(duration) && !isNaN(perUnitCharge)) {
+          next.amount = Math.round(duration * perUnitCharge * 100) / 100;
         }
-      } else {
-        row[columnName] = value;
       }
-
-      // Update the state with the new data
-      setTableData(updatedData);
-    }
+      return next;
+    });
+    setTableData(updatedData);
   };
 
   // Clear input fields when the "Cancel" button is clicked
@@ -1129,7 +1136,7 @@ export default function Quotation() {
                         borderRadius: 3,
                       }}
                       label="Company ID"
-                      value={customerId.toUpperCase()}
+                      value={(customerId || "").toUpperCase()}
                       onChange={handleCompanyNameChange}
                       variant="outlined"
                       fullWidth
@@ -1147,8 +1154,7 @@ export default function Quotation() {
                     >
                       <InputLabel>Customer Referance</InputLabel>
                       <Select
-                        defaultValue={customerReferance}
-                        value={customerReferance}
+                        value={customerReferance || ""}
                         onChange={(e) => setCustomerreferance(e.target.value)}
                         label="Customer Referance"
                         fullWidth
@@ -1478,7 +1484,7 @@ export default function Quotation() {
                                   handleCellChange(
                                     row.slno,
                                     "duration",
-                                    parseFloat(e.target.value),
+                                    e.target.value,
                                   )
                                 }
                               />
@@ -1515,7 +1521,7 @@ export default function Quotation() {
                                   handleCellChange(
                                     row.slno,
                                     "perUnitCharge",
-                                    parseFloat(e.target.value),
+                                    e.target.value,
                                   )
                                 }
                               />
@@ -1556,7 +1562,7 @@ export default function Quotation() {
                               handleCellChange(
                                 row.slno,
                                 "amount",
-                                parseFloat(e.target.value),
+                                e.target.value,
                               )
                             }
                           />
@@ -1576,6 +1582,7 @@ export default function Quotation() {
                       </StyledTableRow>
                     ))}
                   </TableBody>
+                </Table>
                   <Box display="flex" justifyContent="flex-end">
                     <Button
                       variant="outlined"
@@ -1590,15 +1597,8 @@ export default function Quotation() {
                       Add Row
                     </Button>
                   </Box>
-                </Table>
 
-                <hr
-                  sx={{
-                    border: "1px solid black",
-                    marginTop: "20",
-                    marginBottom: "10",
-                  }}
-                />
+                <Divider sx={{ my: 2 }} />
 
                 <Box
                   sx={{
@@ -1607,22 +1607,12 @@ export default function Quotation() {
                     alignItems: "center",
                   }}
                 >
-                  <TableRow>
-                    <TableCell rowSpan={3} />
-                    <TableCell colSpan={3}>
-                      <Typography variant="h6">
-                        Taxable Amount (₹): {taxableAmount.toFixed(2)}
-                      </Typography>
-                    </TableCell>
-                  </TableRow>
-
-                  <TableRow>
-                    <TableCell colSpan={3}>
-                      <Typography variant="h6">
-                        Total Taxable Amount in Rupees: {totalAmountWords}
-                      </Typography>
-                    </TableCell>
-                  </TableRow>
+                  <Typography variant="h6" sx={{ p: 1 }}>
+                    Taxable Amount (₹): {taxableAmount.toFixed(2)}
+                  </Typography>
+                  <Typography variant="h6" sx={{ p: 1, textAlign: "center" }}>
+                    Total Taxable Amount in Rupees: {totalAmountWords}
+                  </Typography>
                 </Box>
               </TableContainer>
             </Grid>

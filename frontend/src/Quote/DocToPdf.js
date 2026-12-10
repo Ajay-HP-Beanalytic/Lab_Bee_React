@@ -47,7 +47,9 @@ function loadFile(url, callback) {
   PizZipUtils.getBinaryContent(url, callback);
 }
 
-export default function DocToPdf({ id }) {
+// onClose: called when the dialog closes (after making the document or on Cancel), so the page
+// can open it again for the next download
+export default function DocToPdf({ id, onClose }) {
   // const { id } = useParams('id')
 
   let defTestDescription = "";
@@ -463,6 +465,7 @@ export default function DocToPdf({ id }) {
       setImagePreview(null);
       setImageError("");
       setQuotationTitleDialog(false);
+      onClose?.();
     } else {
       toast.warning("Please enter the quotation title");
     }
@@ -476,6 +479,7 @@ export default function DocToPdf({ id }) {
     setImagePreview(null);
     setImageError("");
     setQuotationTitleDialog(false);
+    onClose?.();
   }
 
   const [modules, setModules] = useState([]);
@@ -511,7 +515,13 @@ export default function DocToPdf({ id }) {
           moment(result.data[0].quote_given_date).format("DD-MM-YYYY")
         );
         setCustomerReferance(result.data[0].customer_referance);
-        setTableData(JSON.parse(result.data[0].tests));
+        let lines = [];
+        try {
+          lines = JSON.parse(result.data[0].tests || "[]");
+        } catch (e) {
+          lines = [];
+        }
+        setTableData(Array.isArray(lines) ? lines : []);
         setQuoteCategory(result.data[0].quote_category);
         setQuoteVersion(
           result.data[0].quote_version ? result.data[0].quote_version : ""

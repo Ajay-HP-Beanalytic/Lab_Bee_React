@@ -2,8 +2,152 @@
 
 const { db } = require("./db");
 const moment = require("moment");
+const { accessOf } = require("./access/accessControl");
+
+// Who may use the quotations: the logged-in user with the Quotations menu (Administration
+// always has it). Their name, not one sent by the browser, is the one saved and notified.
+async function quoteUser(req, res) {
+  const me = await accessOf(req.session?.user_id);
+  if (!me) {
+    res.status(401).json({ error: "Please log in again" });
+    return null;
+  }
+  if (!me.isAdmin && !me.menus.includes("quotations")) {
+    res.status(403).json({ error: "You don't have access to quotations" });
+    return null;
+  }
+  return me;
+}
+// Runs an async route and answers 500 when it throws (an unexpected error, not a crash)
+const guarded = (fn) => async (req, res) => {
+  try {
+    await fn(req, res);
+  } catch (err) {
+    console.error("Quotation API error:", err);
+    if (!res.headersSent) res.status(500).json({ error: "Something went wrong with the quotation. Try again." });
+  }
+};
+
+// A copy of every deleted quotation (the whole row), so a deletion can be looked into or undone
+async function ensureDeletedTable() {
+  await db.promise().query(`
+    CREATE TABLE IF NOT EXISTS bea_quotations_deleted (
+      id             INT NOT NULL AUTO_INCREMENT,
+      quotation_id   INT NOT NULL,
+      quotation_ids  VARCHAR(255) DEFAULT NULL,
+      quotation_row  LONGTEXT NOT NULL,
+      deleted_by     VARCHAR(255) NOT NULL,
+      deleted_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_quotation_id (quotation_id)
+    )`);
+}
+
+// ---- Change log: who created, changed or deleted a quotation, field by field ----------------
+
+async function ensureChangelogTable() {
+  await db.promise().query(`
+    CREATE TABLE IF NOT EXISTS bea_quotations_changelog (
+      id            INT NOT NULL AUTO_INCREMENT,
+      quotation_id  INT NOT NULL,
+      quotation_ids VARCHAR(255) DEFAULT NULL,
+      action_type   VARCHAR(20) NOT NULL,
+      table_name    VARCHAR(50) NOT NULL,
+      field_name    VARCHAR(255) DEFAULT NULL,
+      old_value     TEXT,
+      new_value     TEXT,
+      changed_by    VARCHAR(255) NOT NULL,
+      user_role     VARCHAR(255) DEFAULT NULL,
+      changed_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_quotation_id (quotation_id)
+    )`);
+}
+
+// The quotation's own fields: [column, label]
+const LOGGED_FIELDS = [
+  ["quotation_ids", "Quotation ID"],
+  ["company_name", "Company Name"],
+  ["company_address", "Company Address"],
+  ["customer_id", "Company ID"],
+  ["kind_attention", "Contact Person"],
+  ["customer_email", "Customer Email"],
+  ["customer_contact_number", "Contact Number"],
+  ["customer_referance", "Customer Reference"],
+  ["quote_given_date", "Quote Given Date"],
+  ["project_name", "Project Name"],
+  ["quote_category", "Quote Type"],
+  ["quote_version", "Version"],
+  ["total_amount", "Taxable Amount"],
+];
+// The fields of a test line: [key, label]
+const LINE_FIELDS = [
+  ["testDescription", "Test Description"],
+  ["sacNo", "SAC No"],
+  ["duration", "Duration / Quantity"],
+  ["unit", "Unit"],
+  ["perUnitCharge", "Per Unit Charge"],
+  ["amount", "Amount"],
+  ["module_id", "Module"],
+];
+const shown = (v) => {
+  if (v === null || v === undefined) return "";
+  if (v instanceof Date) return moment(v).format("YYYY-MM-DD");
+  return String(v).trim();
+};
+// "12" and "12.00" are the same; text is compared as it is
+const same = (a, b) => {
+  const x = shown(a);
+  const y = shown(b);
+  if (x === y) return true;
+  return x !== "" && y !== "" && !isNaN(Number(x)) && !isNaN(Number(y)) && Number(x) === Number(y);
+};
+const linesOf = (tests) => {
+  try {
+    const l = typeof tests === "string" ? JSON.parse(tests || "[]") : tests;
+    return Array.isArray(l) ? l : [];
+  } catch (e) {
+    return [];
+  }
+};
+const lineText = (l) =>
+  [l.testDescription || (l.module_id ? `Module ${l.module_id}` : ""), l.amount !== undefined && l.amount !== "" ? `Amount ${l.amount}` : ""]
+    .filter(Boolean)
+    .join(", ");
+
+// The changes between the saved row and the new values: [{table_name, field_name, old_value, new_value}]
+function quotationChanges(oldRow, newRow) {
+  const out = [];
+  for (const [col, label] of LOGGED_FIELDS) {
+    if (!same(oldRow[col], newRow[col])) out.push({ table_name: "quotation", field_name: label, old_value: shown(oldRow[col]), new_value: shown(newRow[col]) });
+  }
+  const before = linesOf(oldRow.tests);
+  const after = linesOf(newRow.tests);
+  for (let i = 0; i < Math.max(before.length, after.length); i++) {
+    const a = before[i];
+    const b = after[i];
+    if (a && !b) out.push({ table_name: "quotation_lines", field_name: `Line ${i + 1}`, old_value: lineText(a), new_value: "(removed)" });
+    else if (!a && b) out.push({ table_name: "quotation_lines", field_name: `Line ${i + 1}`, old_value: "(added)", new_value: lineText(b) });
+    else
+      for (const [key, label] of LINE_FIELDS) {
+        if (!same(a[key], b[key])) out.push({ table_name: "quotation_lines", field_name: `Line ${i + 1}: ${label}`, old_value: shown(a[key]), new_value: shown(b[key]) });
+      }
+  }
+  return out;
+}
+
+// Write change log rows (q: db.promise() or a connection in a transaction)
+async function logChanges(q, quotation, actionType, changes, me) {
+  if (!changes.length) return;
+  await q.query(
+    "INSERT INTO bea_quotations_changelog (quotation_id, quotation_ids, action_type, table_name, field_name, old_value, new_value, changed_by, user_role) VALUES ?",
+    [changes.map((c) => [quotation.id, quotation.quotation_ids, actionType, c.table_name, c.field_name, c.old_value ?? null, c.new_value ?? null, me.user.name, me.role || null])],
+  );
+}
 
 function mainQuotationsTableAPIs(app, io, labbeeUsers) {
+  ensureDeletedTable().catch((err) => console.error("Could not create bea_quotations_deleted:", err));
+  ensureChangelogTable().catch((err) => console.error("Could not create bea_quotations_changelog:", err));
   const usersToNotifyQuotation = JSON.parse(
     process.env.USERS_TO_BE_NOTIFY_ABOUT_QUOTATION
   );
@@ -28,9 +172,9 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
       sender,
     ];
 
-    // Assuming you're using a MySQL connection pool
+    // the promise form: without a callback a failed insert is an unhandled error event
     try {
-      await db.execute(query, values);
+      await db.promise().execute(query, values);
       console.log("Notification saved to the database successfully");
     } catch (err) {
       console.error("Error saving notification to the database:", err);
@@ -40,7 +184,9 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
   ///////////////////////////////////////////////////////////////////////////////////////////////////////////
 
   // To store the table data in the 'bea_quotations_table' table:
-  app.post("/api/quotation", async (req, res) => {
+  app.post("/api/quotation", guarded(async (req, res) => {
+    const me = await quoteUser(req, res);
+    if (!me) return;
     const {
       quotationIdString,
       companyName,
@@ -57,10 +203,10 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
       taxableAmount,
       totalAmountWords,
       tableData,
-      quotationCreatedBy,
-      loggedInUser,
     } = req.body;
-    const formattedDate = new Date(selectedDate);
+    // "Quote Given By" and the notification sender: the logged-in user
+    const quotationCreatedBy = me.user.name;
+    const loggedInUser = me.user.name;
 
     const sql =
       "INSERT INTO bea_quotations_table(quotation_ids, company_name, company_address, quote_given_date, customer_id, customer_email, customer_contact_number, customer_referance, kind_attention, project_name, quote_category, quote_version, total_amount, total_taxable_amount_in_words, quote_created_by, tests) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
@@ -72,7 +218,7 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
         companyName,
         toCompanyAddress,
         selectedDate,
-        customerId.toUpperCase(),
+        String(customerId || "").toUpperCase(),
         customerEmail,
         customerContactNumber,
         customerReferance,
@@ -97,8 +243,14 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
               code: "DUPLICATE_ID",
             });
           }
-          return res.status(500).json(error);
+          console.error("Quotation create failed:", error);
+          return res.status(500).json({ error: "The quotation could not be saved" });
         }
+
+        // change log: the quotation was created (a failed log write does not undo the save)
+        logChanges(db.promise(), { id: result.insertId, quotation_ids: quotationIdString }, "CREATE", [
+          { table_name: "quotation", field_name: "Quotation", old_value: null, new_value: `${quotationIdString} (${quoteCategory || "no type"}, taxable amount ${taxableAmount ?? 0})` },
+        ], me).catch((err) => console.error("Quotation change log (create) failed:", err));
 
         // for (let socketId in labbeeUsers) {
         //   if (
@@ -154,10 +306,11 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
         return res.status(200).json(result);
       }
     );
-  });
+  }));
 
   // To fetch the quoatation data from the 'bea_quotations_table' based on the quoatation id:
-  app.get("/api/quotation/:id", (req, res) => {
+  app.get("/api/quotation/:id", guarded(async (req, res) => {
+    if (!(await quoteUser(req, res))) return;
     const id = req.params.id;
     if (!id)
       return res
@@ -167,30 +320,63 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
     let sql = "SELECT * FROM bea_quotations_table WHERE id = ?";
 
     db.query(sql, [id], (error, result) => {
-      if (error) return res.status(500).json(error);
+      if (error) return res.status(500).json({ error: "The quotation could not be loaded" });
       return res.status(200).json(result);
     });
-  });
+  }));
 
-  // To fetch the quoatation data from the 'bea_quotations_table' based on the quoatation id:
-  app.delete("/api/quotation/:id", (req, res) => {
-    const id = req.params.id;
-    if (!id)
-      return res
-        .status(400)
-        .json({ error: "quotationID is missing or invalid" });
+  // The change log of a quotation, newest first (kept after a quotation is deleted)
+  app.get("/api/quotation/:id/changelog", guarded(async (req, res) => {
+    if (!(await quoteUser(req, res))) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ success: false, error: "quotationID is missing or invalid" });
+    const [rows] = await db.promise().query(
+      "SELECT id, quotation_ids, action_type, table_name, field_name, old_value, new_value, changed_by, user_role, changed_at FROM bea_quotations_changelog WHERE quotation_id = ? ORDER BY changed_at DESC, id DESC",
+      [id],
+    );
+    res.json({ success: true, auditTrail: rows });
+  }));
 
-    let sql = "DELETE FROM bea_quotations_table WHERE id = ?";
+  // Delete a quotation: Administration only. The whole row is first copied to
+  // bea_quotations_deleted (who and when), and both happen together or not at all.
+  app.delete("/api/quotation/:id", guarded(async (req, res) => {
+    const me = await quoteUser(req, res);
+    if (!me) return;
+    if (!me.isAdmin) return res.status(403).json({ error: "Only Administration can delete a quotation" });
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "quotationID is missing or invalid" });
 
-    db.query(sql, [id], (error, result) => {
-      if (error) return res.status(500).json(error);
-
-      return res.status(200).json(result);
-    });
-  });
+    const conn = await db.promise().getConnection();
+    try {
+      await conn.beginTransaction();
+      const [[row]] = await conn.query("SELECT * FROM bea_quotations_table WHERE id = ? FOR UPDATE", [id]);
+      if (!row) {
+        await conn.rollback();
+        return res.status(404).json({ error: "This quotation was not found. It may already be deleted." });
+      }
+      await conn.query(
+        "INSERT INTO bea_quotations_deleted (quotation_id, quotation_ids, quotation_row, deleted_by) VALUES (?, ?, ?, ?)",
+        [row.id, row.quotation_ids, JSON.stringify(row), me.user.name],
+      );
+      await logChanges(conn, row, "DELETE", [
+        { table_name: "quotation", field_name: "Quotation", old_value: `${row.quotation_ids} (${row.company_name || ""})`, new_value: "(deleted)" },
+      ], me);
+      await conn.query("DELETE FROM bea_quotations_table WHERE id = ?", [id]);
+      await conn.commit();
+      console.log(`Quotation ${row.quotation_ids} (id ${id}) deleted by ${me.user.name}`);
+      return res.status(200).json({ deleted: row.quotation_ids });
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }));
 
   // To update the quoatation data in the 'bea_quotations_table':
-  app.post("/api/quotation/:id", (req, res) => {
+  app.post("/api/quotation/:id", guarded(async (req, res) => {
+    const me = await quoteUser(req, res);
+    if (!me) return;
     const id = req.params.id;
     if (!id)
       return res
@@ -213,10 +399,13 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
       taxableAmount,
       totalAmountWords,
       tableData,
-      loggedInUser,
     } = req.body;
+    // the notification sender: the logged-in user ("Quote Given By" is not changed by an update)
+    const loggedInUser = me.user.name;
 
-    // const formattedDate = new Date(selectedDate);
+    // the quotation as saved, for the change log
+    const [[savedRow]] = await db.promise().query("SELECT * FROM bea_quotations_table WHERE id = ?", [id]);
+    if (!savedRow) return res.status(404).json({ error: "This quotation was not found. It may have been deleted." });
 
     let sql = `UPDATE bea_quotations_table 
                     SET quotation_ids=?, 
@@ -243,7 +432,7 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
         companyName,
         toCompanyAddress,
         kindAttention,
-        customerId.toUpperCase(),
+        String(customerId || "").toUpperCase(),
         customerEmail,
         customerContactNumber,
         customerReferance,
@@ -258,8 +447,33 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
       ],
       (error, result) => {
         if (error) {
-          return res.status(500).json(error);
+          if (error.code === "ER_DUP_ENTRY") {
+            return res.status(409).json({ error: "Another quotation already has this quotation ID", code: "DUPLICATE_ID" });
+          }
+          console.error("Quotation update failed:", error);
+          return res.status(500).json({ error: "The changes could not be saved" });
         }
+
+        // change log: each field that changed (a failed log write does not undo the save)
+        const changes = quotationChanges(savedRow, {
+          quotation_ids: quotationIdString,
+          company_name: companyName,
+          company_address: toCompanyAddress,
+          customer_id: String(customerId || "").toUpperCase(),
+          kind_attention: kindAttention,
+          customer_email: customerEmail,
+          customer_contact_number: customerContactNumber,
+          customer_referance: customerReferance,
+          quote_given_date: selectedDate,
+          project_name: projectName,
+          quote_category: quoteCategory,
+          quote_version: quoteVersion,
+          total_amount: taxableAmount,
+          tests: tableData,
+        });
+        logChanges(db.promise(), { id: savedRow.id, quotation_ids: quotationIdString }, "UPDATE", changes, me).catch((err) =>
+          console.error("Quotation change log (update) failed:", err),
+        );
 
         // const departmentsToNotify = ["Administration", "Accounts", "Marketing"];
 
@@ -317,13 +531,18 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
         return res.status(200).json(result);
       }
     );
-  });
+  }));
 
   // To fetch the last saved quotation Id from the table envi_tests_quotes_data table:
-  app.get("/api/getLatestQuotationID", (req, res) => {
+  app.get("/api/getLatestQuotationID", guarded(async (req, res) => {
+    if (!(await quoteUser(req, res))) return;
     const latestQIdFromETQT =
       "SELECT quotation_ids FROM bea_quotations_table ORDER BY id DESC LIMIT 1 ";
     db.query(latestQIdFromETQT, (error, result) => {
+      if (error) {
+        console.error("Error fetching the latest quotation ID:", error);
+        return res.status(500).json({ error: "Could not read the last quotation number" });
+      }
       if (result.length === 0) {
         res.send([
           {
@@ -334,7 +553,7 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
         res.send(result);
       }
     });
-  });
+  }));
 
   const monthNames = [
     "Jan",
@@ -432,7 +651,8 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
   });
 
   // Fetch the all quotation data from the 'bea_quotations_table' table :
-  app.get("/api/getQuotationData", (req, res) => {
+  app.get("/api/getQuotationData", guarded(async (req, res) => {
+    if (!(await quoteUser(req, res))) return;
     const { year, month } = req.query;
     // Convert month name to month number
     const monthNumber = monthNames.indexOf(month) + 1;
@@ -447,6 +667,7 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
                                 bea_quotations_table
                             WHERE 
                                 MONTH(quote_given_date) = ? AND YEAR(quote_given_date) = ?
+                            ORDER BY quote_given_date, id
                                 `;
 
     db.query(quotesList, [monthNumber, year], (error, result) => {
@@ -457,7 +678,7 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
         res.status(200).json(result);
       }
     });
-  });
+  }));
 
   ///////////////////////////////////////////////////////////////
   app.get("/api/getQuoteYearMonth", (req, res) => {
@@ -476,14 +697,11 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
           .json({ error: "An error occurred while fetching data" });
       }
 
-      console.log("quote year and month data fetched-->", result);
-
       const formattedData = result.map((row) => ({
         month: row.month,
         year: row.year,
       }));
       res.json(formattedData);
-      console.log("formattedData-->", formattedData);
     });
   });
 
@@ -565,7 +783,8 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
   ////////////////////////////////////////////////////
 
   // Get the Quotations between two date ranges:
-  app.get("/api/getQuotesDataBwTwoDates", (req, res) => {
+  app.get("/api/getQuotesDataBwTwoDates", guarded(async (req, res) => {
+    if (!(await quoteUser(req, res))) return;
     const { selectedQuoteDateRange } = req.query;
 
     if (!selectedQuoteDateRange || typeof selectedQuoteDateRange !== "string") {
@@ -596,7 +815,7 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
       }
       res.send(result);
     });
-  });
+  }));
 
   //API to fetch the total monthwise quotations count:
   app.get("/api/getLastSixMonthsQuotesCount", (req, res) => {
@@ -628,4 +847,4 @@ function mainQuotationsTableAPIs(app, io, labbeeUsers) {
   });
 }
 
-module.exports = { mainQuotationsTableAPIs };
+module.exports = { mainQuotationsTableAPIs, quotationChanges };

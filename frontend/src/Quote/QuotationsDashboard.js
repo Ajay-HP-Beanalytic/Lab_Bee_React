@@ -27,6 +27,8 @@ import {
   Alert,
   CircularProgress,
   Tooltip,
+  Chip,
+  Stack,
 } from "@mui/material";
 import LinkIcon from "@mui/icons-material/Link";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
@@ -49,6 +51,23 @@ import EmptyCard from "../common/EmptyCard";
 import { toast } from "react-toastify";
 import FileDownloadIcon from "@mui/icons-material/FileDownload";
 import downloadExport from "../common/downloadExport";
+import QuotationPreview from "./QuotationPreview";
+
+// Quote types, in the order of the chips, and their colours (as in the quotation preview)
+const CATEGORY_COLOR = {
+  "Environmental Testing": "info",
+  "EMI & EMC": "secondary",
+  "Reliability": "success",
+  "Item Soft": "warning",
+  "Software": "primary",
+  "Others": "default",
+};
+
+// Does a row hold the search text in any of its values? (empty values are skipped)
+const rowMatches = (row, text) => {
+  const q = String(text || "").trim().toLowerCase();
+  return !q || Object.values(row).some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q));
+};
 
 export default function QuotationsDashboard() {
   // State variables to hold the data fetched from the database:
@@ -113,6 +132,8 @@ export default function QuotationsDashboard() {
   };
 
   const [filteredQuoteData, setFilteredQuoteData] = useState(quotesTableData);
+  const [categoryFilter, setCategoryFilter] = useState(""); // "" = every quote type
+  const [previewId, setPreviewId] = useState(null); // the quotation shown in the preview
 
   // Enhanced KPI states
   const [totalRevenue, setTotalRevenue] = useState(0);
@@ -359,8 +380,11 @@ export default function QuotationsDashboard() {
   }, [selectedYear]);
 
   //useEffect to filter the table based on the search input
+  // (keeps the search text applied when the rows change: another month or a date range)
   useEffect(() => {
-    setFilteredQuoteData(quotesTableData);
+    setFilteredQuoteData(quotesTableData.filter((row) => rowMatches(row, searchInputTextOfQuote)));
+    // the search box itself filters as you type (onChangeOfSearchInputOfQuote)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quotesTableData]);
 
   //If data is loading then show Loading text
@@ -426,6 +450,8 @@ export default function QuotationsDashboard() {
       align: "center",
       headerAlign: "center",
       headerClassName: "custom-header-color",
+      renderCell: (params) =>
+        params.value ? <Chip size="small" color={CATEGORY_COLOR[params.value] || "default"} label={params.value} /> : "",
     },
     {
       field: "quote_created_by",
@@ -657,11 +683,12 @@ export default function QuotationsDashboard() {
   const handleQuoteDateRangeClear = () => {
     setSelectedQuoteDateRange(null);
     setQuotesTableData(originalQuoteTableData);
+    calculateEnhancedMetrics(originalQuoteTableData);
   };
 
-  //Function to navigate to the page, in order to edit the quote
-  const editSelectedRowData = (item) => {
-    navigate(`/quotation/${item.id}`);
+  // A click on a row shows the quotation (Edit there opens the quotation page)
+  const previewSelectedRowData = (item) => {
+    setPreviewId(item.id);
   };
 
   //Function to use the searchbar filter
@@ -673,12 +700,7 @@ export default function QuotationsDashboard() {
 
   //Function to filter the table
   const filterDataGridTable = (searchValue) => {
-    const filtered = quotesTableData.filter((row) => {
-      return Object.values(row).some((value) =>
-        value.toString().toLowerCase().includes(searchValue.toLowerCase()),
-      );
-    });
-    setFilteredQuoteData(filtered);
+    setFilteredQuoteData(quotesTableData.filter((row) => rowMatches(row, searchValue)));
   };
 
   //Function to clear the searchbar filter
@@ -704,8 +726,15 @@ export default function QuotationsDashboard() {
     }));
   };
 
-  const quotationTableWithSerialNumbers =
-    addSerialNumbersToRows(filteredQuoteData);
+  // the quote type chips: how many quotations of each type, and the rows of the chosen one
+  const categoryCounts = filteredQuoteData.reduce((c, row) => ({ ...c, [row.quote_category]: (c[row.quote_category] || 0) + 1 }), {});
+  const categoryChips = [
+    ...Object.keys(CATEGORY_COLOR),
+    ...Object.keys(categoryCounts).filter((k) => k && !(k in CATEGORY_COLOR)), // any other type saved
+  ];
+  const quotationTableWithSerialNumbers = addSerialNumbersToRows(
+    categoryFilter ? filteredQuoteData.filter((row) => row.quote_category === categoryFilter) : filteredQuoteData,
+  );
 
   return (
     <>
@@ -767,6 +796,18 @@ export default function QuotationsDashboard() {
           </Divider>
         </Box>
       </Grid>
+
+      <Stack direction="row" gap={1} flexWrap="wrap" mb={2}>
+        {[["", "All", filteredQuoteData.length], ...categoryChips.map((c) => [c, c, categoryCounts[c] || 0])].map(([value, label, count]) => (
+          <Chip
+            key={label}
+            label={`${label} · ${count}`}
+            color={value ? CATEGORY_COLOR[value] || "default" : "primary"}
+            variant={categoryFilter === value ? "filled" : "outlined"}
+            onClick={() => setCategoryFilter(value)}
+          />
+        ))}
+      </Stack>
 
       <Grid container spacing={2} alignItems="center">
         <Grid item xs={12} md={8} container alignItems="center" spacing={2}>
@@ -850,7 +891,7 @@ export default function QuotationsDashboard() {
           "mt": 2,
         }}
       >
-        {filteredQuoteData && filteredQuoteData.length === 0 ? (
+        {quotationTableWithSerialNumbers.length === 0 ? (
           <EmptyCard message="No Quote Found" />
         ) : (
           <DataGrid
@@ -872,7 +913,7 @@ export default function QuotationsDashboard() {
                 wordWrap: "break-word",
               },
             }}
-            onRowClick={(params) => editSelectedRowData(params.row)}
+            onRowClick={(params) => previewSelectedRowData(params.row)}
             paginationModel={paginationModel}
             onPaginationModelChange={setPaginationModel}
             pageSizeOptions={[25, 50, 100]}
@@ -1019,6 +1060,18 @@ export default function QuotationsDashboard() {
         </Grid>
       </Box>
       {/* </Card> */}
+
+      {previewId && <QuotationPreview
+          id={previewId}
+          open={!!previewId}
+          onClose={() => setPreviewId(null)}
+          onDeleted={(deletedId) => {
+            // take it out of the table at once (month view and date range alike)
+            const keep = (rows) => rows.filter((r) => r.id !== deletedId);
+            setQuotesTableData(keep);
+            setOriginalQuoteTableData(keep);
+          }}
+        />}
 
       {/* ── Feasibility Link Dialog ─────────────────────────────────────── */}
       <Dialog

@@ -200,9 +200,9 @@ const AddModulesAndTests = () => {
     );
 
     if (confirmDelete) {
-      fetch(`${serverBaseAddress}/api/getItemsoftModules/${id}`, {
-        method: "DELETE",
-      })
+      // axios: sends the login cookie (fetch does not, when the server is on another address)
+      axios
+        .delete(`${serverBaseAddress}/api/getItemsoftModules/${id}`)
         .then((res) => {
           if (res.status === 200) {
             const updatedModulesList = modulesList.filter(

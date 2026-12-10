@@ -37,6 +37,10 @@ export default function AuditHistoryDialog({
   onClose,
   jcNumber,
   isEmi = false,
+  // Other records (e.g. a quotation): where the log is read from, the title and the empty text
+  endpoint: customEndpoint = null,
+  title = null,
+  emptyText = "No change history available for this Job Card.",
 }) {
   const [auditTrail, setAuditTrail] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -44,11 +48,11 @@ export default function AuditHistoryDialog({
 
   // Fetch audit trail when dialog opens
   useEffect(() => {
-    if (open && jcNumber) {
+    if (open && (jcNumber || customEndpoint)) {
       fetchAuditTrail();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, jcNumber]);
+  }, [open, jcNumber, customEndpoint]);
 
   const fetchAuditTrail = async () => {
     setLoading(true);
@@ -59,9 +63,11 @@ export default function AuditHistoryDialog({
       const encodedJcNumber = encodeURIComponent(jcNumber);
 
       // Determine the correct endpoint based on isEmi prop
-      const endpoint = isEmi
-        ? `/api/emi/jobcard/audittrail/${encodedJcNumber}`
-        : `/api/jobcard/audittrail/${encodedJcNumber}`;
+      const endpoint =
+        customEndpoint ||
+        (isEmi
+          ? `/api/emi/jobcard/audittrail/${encodedJcNumber}`
+          : `/api/jobcard/audittrail/${encodedJcNumber}`);
 
       const response = await axios.get(`${serverBaseAddress}${endpoint}`);
 
@@ -125,6 +131,10 @@ export default function AuditHistoryDialog({
     if (tableName === "emi_eut_table") return "EUT Details";
     if (tableName === "emi_tests_table") return "Tests";
 
+    // Quotations
+    if (tableName === "quotation") return "Quotation";
+    if (tableName === "quotation_lines") return "Test Lines";
+
     return tableName;
   };
 
@@ -138,9 +148,10 @@ export default function AuditHistoryDialog({
             fontStyle="italic"
             fontWeight="bold"
           >
-            {isEmi
-              ? `TS2 JC: ${jcNumber} Change History `
-              : `TS1 JC:${jcNumber} Change History `}
+            {title ||
+              (isEmi
+                ? `TS2 JC: ${jcNumber} Change History `
+                : `TS1 JC:${jcNumber} Change History `)}
           </Typography>
           <IconButton onClick={onClose} size="small">
             <CloseIcon />
@@ -160,7 +171,7 @@ export default function AuditHistoryDialog({
         ) : auditTrail.length === 0 ? (
           <Box p={2}>
             <Typography color="textSecondary">
-              No change history available for this Job Card.
+              {emptyText}
             </Typography>
           </Box>
         ) : (
