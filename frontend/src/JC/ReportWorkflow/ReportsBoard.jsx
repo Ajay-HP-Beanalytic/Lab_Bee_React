@@ -53,9 +53,44 @@ const byDue = (a, b) => {
   return x - y;
 };
 
+// The side panel's width (px): its left edge is dragged sideways, kept for next time
+const DRAWER_KEY = "lb-reports-drawer-width";
+const DRAWER_MIN = 480;
+const savedDrawerWidth = () => {
+  const v = Number(localStorage.getItem(DRAWER_KEY));
+  return v >= DRAWER_MIN ? v : 720;
+};
+
 // The side panel: the report's job card data, loaded fresh
 function ReportDrawer({ testDetailId, onClose, onChanged }) {
   const navigate = useNavigate();
+  const [width, setWidth] = useState(savedDrawerWidth);
+  const startResize = (e) => {
+    e.preventDefault();
+    let last = width;
+    const move = (ev) => {
+      const x = ev.touches ? ev.touches[0].clientX : ev.clientX;
+      last = Math.min(window.innerWidth - 40, Math.max(DRAWER_MIN, window.innerWidth - x));
+      setWidth(last);
+    };
+    const stop = () => {
+      try {
+        localStorage.setItem(DRAWER_KEY, String(Math.round(last)));
+      } catch {
+        // kept for this visit only
+      }
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", stop);
+      window.removeEventListener("touchmove", move);
+      window.removeEventListener("touchend", stop);
+    };
+    document.body.style.userSelect = "none";
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", stop);
+    window.addEventListener("touchmove", move);
+    window.addEventListener("touchend", stop);
+  };
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const load = useCallback(() => {
@@ -74,7 +109,28 @@ function ReportDrawer({ testDetailId, onClose, onChanged }) {
 
   const report = data ? reportForRow(data.reports, testDetailId, data.toPrepare) : null;
   return (
-    <Drawer anchor="right" open={!!testDetailId} onClose={onClose} PaperProps={{ sx: { width: { xs: "100%", md: 720 } } }}>
+    <Drawer anchor="right" open={!!testDetailId} onClose={onClose} PaperProps={{ sx: { width: { xs: "100%", md: width } } }}>
+      {/* drag the left edge sideways to make the panel wider or narrower */}
+      <Box
+        title="Drag sideways to resize"
+        onMouseDown={startResize}
+        onTouchStart={startResize}
+        onDoubleClick={() => {
+          setWidth(720);
+          localStorage.removeItem(DRAWER_KEY);
+        }}
+        sx={{
+          display: { xs: "none", md: "block" },
+          position: "absolute",
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 6,
+          cursor: "col-resize",
+          zIndex: 2,
+          "&:hover": { bgcolor: "primary.light" },
+        }}
+      />
       <Stack direction="row" alignItems="center" sx={{ p: 2, borderBottom: "1px solid #e3e8ee" }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography variant="h6" sx={{ fontWeight: 600 }} noWrap>
@@ -314,7 +370,9 @@ export default function ReportsBoard() {
   const lists = useMemo(() => {
     // The date the period is about: the issue date (Issued), else when the report started
     const dateOf = (r, t) => (t === "issued" ? r.issueDate : r.startedAt || r.endDate || r.stageSince);
-    const inView = (r, t) => inPeriod(dateOf(r, t)) && matches([r.jcNumber, r.company, r.testName, r.reportNumber, r.ulrNumber, r.updatedBy]);
+    const inView = (r, t) =>
+      inPeriod(dateOf(r, t)) &&
+      matches([r.jcNumber, r.company, r.testName, r.reportNumber, r.ulrNumber, r.updatedBy, r.reportType, STAGE_TEXT[r.stage], WAITS_TEXT[r.waitsOn]]);
     const mine = all.filter((r) => r.waitingOnMe && r.stage !== "final_issued" && inView(r, "mine")).sort(byDue);
     const progress = all.filter((r) => ACTIVE.includes(r.stage) && inView(r, "progress")).sort(byDue);
     const issued = all
@@ -478,6 +536,27 @@ export default function ReportsBoard() {
             are set in Settings.
           </Alert>
         )}
+        {/* a search looks in the open tab only: say where else it found reports (e.g. a report
+            with the customer is not in My work) */}
+        {pf.search.trim() &&
+          (() => {
+            const others = [
+              ["mine", "My work"],
+              ["progress", "In progress"],
+              ["issued", "Issued"],
+            ].filter(([k]) => k !== tab && lists[k].length > 0);
+            if (!others.length) return null;
+            return (
+              <Alert severity={rows.length ? "info" : "warning"} sx={{ m: 1.5, alignItems: "center" }}>
+                {rows.length ? "Also found in" : `Nothing in ${tab === "mine" ? "My work" : tab === "progress" ? "In progress" : "Issued"} - found in`}{" "}
+                {others.map(([k, t]) => (
+                  <Button key={k} size="small" variant="outlined" sx={{ ml: 1 }} onClick={() => goTab(k)}>
+                    {t} ({lists[k].length})
+                  </Button>
+                ))}
+              </Alert>
+            );
+          })()}
         {loading && <LinearProgress />}
         {error && (
           <Alert severity="error" sx={{ m: 1.5 }}>

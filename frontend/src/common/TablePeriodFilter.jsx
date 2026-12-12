@@ -64,8 +64,16 @@ export function usePeriodFilter(initial = ALL) {
     return (!from || !d.isBefore(from)) && (!to || !d.isAfter(to));
   }, [from, to]);
 
+  // every word typed must be found, each in any of the values ("mistral 149": customer and report no.)
   const text = search.trim().toLowerCase();
-  const matches = useCallback((values) => !text || values.some((v) => String(v ?? "").toLowerCase().includes(text)), [text]);
+  const matches = useCallback(
+    (values) => {
+      if (!text) return true;
+      const all = values.map((v) => String(v ?? "").toLowerCase());
+      return all.some((v) => v.includes(text)) || text.split(/\s+/).every((word) => all.some((v) => v.includes(word)));
+    },
+    [text]
+  );
 
   const label =
     filter.kind === "days"

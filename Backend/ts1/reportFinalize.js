@@ -21,8 +21,15 @@ const MARKERS = {
 };
 const DRAFT_LINE = "DRAFT REPORT - FOR CUSTOMER REVIEW ONLY";
 const HEADINGS = { prepared: "Prepared By", reviewed: "Reviewed By", authorized: "Authorized Signature" };
-// older drafts have "Prepared By," and "Authorized Signature,"
-const isHeading = (text, slot) => text.trim().replace(/,$/, "").trim() === HEADINGS[slot];
+// The headings as the team's own Word layouts write them: any case, "Prepared By:" or
+// "Prepared By," (older drafts), "Authorised Signature" / "Authorized Signatory"
+const HEADING_RE = {
+  prepared: /^prepared\s*by$/i,
+  reviewed: /^(reviewed|checked|verified)\s*by$/i,
+  authorized: /^authori[sz]ed\s*(signature|signatory|by)$/i,
+};
+const clean = (text) => text.replace(/\s+/g, " ").trim().replace(/[,:.]$/, "").trim();
+const isHeading = (text, slot) => HEADING_RE[slot].test(clean(text));
 // the NABL + ILAC mark fits the narrow right column of the header (HeaderAndFooter.jsx)
 const NABL_MARK_BOX = { w: 130, h: 66 };
 const SLOTS = ["prepared", "reviewed", "authorized"];
@@ -31,10 +38,32 @@ const decode = (s) =>
   String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 const encode = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-const PARA = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>|<w:p(?:\s[^>]*)?\/>/g;
+// A paragraph with no paragraph inside it: a text box's paragraphs are found by themselves (the
+// paragraph holding the text box is never taken as one piece, which would cut it in two)
+const PARA = /<w:p(?:\s[^>]*)?>(?:(?!<w:p[\s>])[\s\S])*?<\/w:p>|<w:p(?:\s[^>]*)?\/>/g;
 const RUN = /<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g;
 const textOf = (xml) => decode((xml.match(/<w:t(?:\s[^>]*)?>[^<]*<\/w:t>/g) || []).map((t) => t.replace(/<[^>]+>/g, "")).join(""));
 const pPrOf = (p) => (p.match(/<w:pPr>[\s\S]*?<\/w:pPr>/) || [""])[0];
+// A paragraph's text in the pieces between its tabs (Word writes a tab as <w:tab/>)
+const piecesOf = (p) => {
+  const pieces = [""];
+  for (const r of p.match(RUN) || []) {
+    for (const bit of r.match(/<w:tab\/>|<w:t(?:\s[^>]*)?>[^<]*<\/w:t>/g) || []) {
+      if (bit === "<w:tab/>") pieces.push("");
+      else pieces[pieces.length - 1] += decode(bit.replace(/<[^>]+>/g, ""));
+    }
+  }
+  return pieces;
+};
+// Paragraph settings with 5 pt above and below, the spacing put where Word expects it (Word
+// refuses settings out of their order): before the indent / alignment and what follows them
+const SPACED = '<w:spacing w:before="100" w:after="100"/>';
+const AFTER_SPACING = /<w:(ind|contextualSpacing|mirrorIndents|suppressOverlap|jc|textDirection|textAlignment|textboxTightWrap|outlineLvl|divId|cnfStyle|rPr|sectPr|pPrChange)[\s/>]/;
+const withSpacing = (pPr) => {
+  const base = (pPr || "<w:pPr></w:pPr>").replace(/<w:spacing[^>]*\/>/, "");
+  const at = base.search(AFTER_SPACING);
+  return at >= 0 ? base.slice(0, at) + SPACED + base.slice(at) : base.replace("</w:pPr>", `${SPACED}</w:pPr>`);
+};
 const openTag = (p) => p.match(/^<w:p(?:\s[^>]*)?>/)?.[0] || "<w:p>";
 const rPrOf = (run) => (run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [""])[0];
 
@@ -270,6 +299,29 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
   }
 
   // 4. Signatures, names, designations
+  for (const s of signers) {
+    if (SLOTS.includes(s.slot) && !s.image) {
+      warnings.push(`${s.name} has no signature image (Reports > Settings > Signatories): space is left under "${HEADINGS[s.slot]}" to sign by hand`);
+    }
+  }
+  // A Word layout of the team's own (no marker words) may have the three headings on one line,
+  // apart by tabs: the signatures go on a new line under it, each under its heading
+  const placedInRow = new Set();
+  if (!SLOTS.some((slot) => findIn((t) => t.includes(MARKERS.sig(slot))))) {
+    const row = findIn((t, p) => piecesOf(p).filter((x) => SLOTS.some((slot) => HEADING_RE[slot].test(clean(x)))).length > 1);
+    if (row) {
+      const pieces = piecesOf(row.p);
+      let runs = "";
+      for (const [i, piece] of pieces.entries()) {
+        const slot = SLOTS.find((x) => HEADING_RE[x].test(clean(piece)));
+        const s = slot && signers.find((x) => x.slot === slot);
+        if (s?.image) runs += await addImage(row.part, s.image, 130, 50);
+        if (slot) placedInRow.add(slot);
+        if (i < pieces.length - 1) runs += "<w:r><w:tab/></w:r>";
+      }
+      row.part.replace(row.p, `${row.p}<w:p>${withSpacing(pPrOf(row.p))}${runs}</w:p>`);
+    }
+  }
   for (const slot of SLOTS) {
     const s = signers.find((x) => x.slot === slot);
     if (!s) continue;
@@ -277,14 +329,14 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
     if (sigSpot) {
       // keep the space for a hand signature when there is no image
       const runs = s.image ? await addImage(sigSpot.part, s.image, 130, 50) : "";
-      const pPr = s.image ? pPrOf(sigSpot.p).replace(/<w:spacing[^>]*\/>/, '<w:spacing w:before="100" w:after="100"/>') : pPrOf(sigSpot.p);
+      const pPr = s.image ? withSpacing(pPrOf(sigSpot.p)) : pPrOf(sigSpot.p);
       sigSpot.part.replace(sigSpot.p, `${openTag(sigSpot.p)}${pPr}${runs}</w:p>`);
-    } else if (s.image) {
+    } else if (s.image && !placedInRow.has(slot)) {
       const heading = findIn((t) => isHeading(t, slot));
       if (heading) {
         const jc = (pPrOf(heading.p).match(/<w:jc [^>]*\/>/) || [""])[0];
         const img = await addImage(heading.part, s.image, 130, 50);
-        heading.part.replace(heading.p, `${heading.p}<w:p><w:pPr>${jc}<w:spacing w:before="100" w:after="100"/></w:pPr>${img}</w:p>`);
+        heading.part.replace(heading.p, `${heading.p}<w:p><w:pPr>${SPACED}${jc}</w:pPr>${img}</w:p>`);
       } else {
         warnings.push(`"${HEADINGS[slot]}" was not found - add ${s.name}'s signature by hand`);
       }

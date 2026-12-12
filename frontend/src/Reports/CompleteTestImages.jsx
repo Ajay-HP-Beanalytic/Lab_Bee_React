@@ -11,7 +11,7 @@
  */
 
 import { AlignmentType, ImageRun, Paragraph, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } from "docx";
-import { FAMILIES, batchOfGroup, groupTitle, photoModeOf, samplesOf, testTitle } from "./reportLayouts";
+import { FAMILIES, batchOfGroup, groupTitle, pageBreaksOf, photoModeOf, samplesOf, testTitle } from "./reportLayouts";
 import { createCaptionParagraph, fitInBox, pageBreakParagraph } from "./Report_Functions/docxHelpers";
 
 const PHASES = [
@@ -37,26 +37,54 @@ const fit = (p, layout) => {
 const NONE = { style: "none", size: 0, color: "FFFFFF" };
 const BORDERS = { top: NONE, bottom: NONE, left: NONE, right: NONE, insideHorizontal: NONE, insideVertical: NONE };
 
-// A photo with its caption under it. In the photo table nothing is "keep with next": the row
-// can't break across pages anyway, and a kept row would drag the rows after it (and the headings
-// before it) onto the next page, leaving a near-empty page behind.
-const photoParagraphs = (p, layout, inTable = false) => [
-  new Paragraph({
-    alignment: AlignmentType.CENTER,
-    keepNext: !inTable && !!p.caption,
-    spacing: { before: 80, after: p.caption ? 20 : 80 },
-    children: [new ImageRun({ data: p.dataUrl, transformation: fit(p, layout) })],
-  }),
-  ...(p.caption
-    ? [
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { after: 80 },
-          children: [new TextRun({ text: p.caption, italics: true, size: 20, font: "Calibri", color: "333333" })],
-        }),
-      ]
-    : []),
-];
+// Width (px, 15 twips each) a photo is centred in: the text width of a portrait page, or one of
+// the two cells of a photo row (less Word's cell padding)
+const TEXT_WIDTH_PX = 9986 / 15;
+const CELL_WIDTH_PX = (9986 / 2 - 216) / 15;
+const ALIGN = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT };
+
+// The photo's label (e.g. its sample serial number), bold, lined up with the photo's left or
+// right edge (not the page's), or centred
+const labelParagraph = (p, size, inTable, place) => {
+  const align = ALIGN[p.labelAlign] ? p.labelAlign : "center";
+  const room = Math.max(0, ((inTable ? CELL_WIDTH_PX : TEXT_WIDTH_PX) - size.width) / 2);
+  const indent = align === "left" ? { left: Math.round(room * 15) } : align === "right" ? { right: Math.round(room * 15) } : undefined;
+  return new Paragraph({
+    alignment: ALIGN[align],
+    ...(indent ? { indent } : {}),
+    keepNext: place === "top" && !inTable,
+    spacing: place === "top" ? { before: 80, after: 20 } : { before: 20, after: p.caption ? 0 : 80 },
+    children: [new TextRun({ text: p.label, bold: true, size: 20, font: "Calibri", color: "000000" })],
+  });
+};
+
+// A photo with its label (above or below it) and its caption under it. In the photo table
+// nothing is "keep with next": the row can't break across pages anyway, and a kept row would drag
+// the rows after it (and the headings before it) onto the next page, leaving a near-empty page behind.
+const photoParagraphs = (p, layout, inTable = false) => {
+  const size = fit(p, layout);
+  const label = (p.label || "").trim() ? { ...p, label: p.label.trim() } : null;
+  const below = label && p.labelPlace === "bottom";
+  return [
+    ...(label && !below ? [labelParagraph(label, size, inTable, "top")] : []),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      keepNext: !inTable && (!!p.caption || !!below),
+      spacing: { before: label && !below ? 0 : 80, after: p.caption || below ? 20 : 80 },
+      children: [new ImageRun({ data: p.dataUrl, transformation: size })],
+    }),
+    ...(below ? [labelParagraph(label, size, inTable, "bottom")] : []),
+    ...(p.caption
+      ? [
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { after: 80 },
+            children: [new TextRun({ text: p.caption, italics: true, size: 20, font: "Calibri", color: "333333" })],
+          }),
+        ]
+      : []),
+  ];
+};
 
 const cell = (children) =>
   new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, verticalAlign: VerticalAlign.TOP, borders: BORDERS, children });
@@ -194,6 +222,8 @@ export const testPhotoParts = (comprehensiveData, reportConfig) => {
   if (mode !== "sample") return [{ group: null, elements: [...title, ...byPhase(photos, true)] }];
 
   const parts = [{ group: null, elements: [...title, ...byPhase(free, false)] }];
+  // a batch / stage on a new page (after the first), unless switched off in the builder (Photos step > Pages)
+  const stagePages = pageBreaksOf(content).stages;
   let stagesPrinted = 0;
   for (const label of samples) {
     const own = photos.filter((p) => (p.group || "").trim() === label);
@@ -201,9 +231,9 @@ export const testPhotoParts = (comprehensiveData, reportConfig) => {
     const setupOnly = own.every((p) => p.phase === "setup");
     // a batch (or ESS stage) starts a new page, after the first
     const heading = batch
-      ? [...photosTitle(setupOnly ? "TEST SETUP PHOTOS" : "TEST PHOTOS", stagesPrinted > 0), ...photosTitle(groupTitle(content, label).toUpperCase())]
+      ? [...photosTitle(setupOnly ? "TEST SETUP PHOTOS" : "TEST PHOTOS", stagePages && stagesPrinted > 0), ...photosTitle(groupTitle(content, label).toUpperCase())]
       : perTest
-        ? photosTitle(`${label.toUpperCase()} PHOTOS`, stagesPrinted > 0)
+        ? photosTitle(`${label.toUpperCase()} PHOTOS`, stagePages && stagesPrinted > 0)
         : [sampleHeading(label)];
     if (own.length) stagesPrinted += 1;
     parts.push({

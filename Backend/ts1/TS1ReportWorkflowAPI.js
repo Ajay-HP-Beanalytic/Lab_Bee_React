@@ -914,7 +914,11 @@ async function noteDraft(req, data) {
   return noteDraftFor(await whoIs(req), data);
 }
 
-// What each action needs: the stages it starts from, where it goes, reviewer only, note needed
+// What each action needs: the stages it starts from, where it goes, reviewer only, note needed.
+// Once the draft has been with the customer (a report corrected after the customer asked for
+// changes), the reports team may also skip the review (teamAfterCustomer) and record that the
+// customer approved the corrected report straight away (afterCustomerFrom).
+const AFTER_CUSTOMER_STAGES = ["prepared", "returned", "in_review", "reviewed"];
 const ACTIONS = {
   send_review: {
     from: ["prepared", "returned"],
@@ -938,6 +942,7 @@ const ACTIONS = {
     from: ["prepared", "returned", "in_review"],
     to: "reviewed",
     reviewer: true,
+    teamAfterCustomer: true,
     note: "Give the reason for skipping the review",
     label: "Review skipped",
   },
@@ -948,6 +953,7 @@ const ACTIONS = {
   },
   customer_accepted: {
     from: ["draft_sent"],
+    afterCustomerFrom: AFTER_CUSTOMER_STAGES,
     to: "accepted",
     label: "Customer accepted the draft",
   },
@@ -979,9 +985,20 @@ async function doAction(req) {
   if (!spec) throw fail(400, "Unknown action");
   const w = await workflowRow(id);
   if (!w) throw fail(404, "Generate or upload the report first");
-  if (spec.reviewer) needReviewer(me);
+  // the draft went to the customer before: this version is a correction they asked for
+  const afterCustomer = !!w.draft_sent_at;
+  const teamMay =
+    spec.teamAfterCustomer &&
+    afterCustomer &&
+    AFTER_CUSTOMER_STAGES.includes(w.stage) &&
+    me.inReportsTeam;
+  if (spec.reviewer && !teamMay) needReviewer(me);
+  const from = [
+    ...spec.from,
+    ...(afterCustomer ? spec.afterCustomerFrom || [] : []),
+  ];
   // Administration may do any step at any stage (kept in the history as an override)
-  const override = !spec.from.includes(w.stage);
+  const override = !from.includes(w.stage);
   if (override && !me.isAdmin) {
     throw fail(
       409,
@@ -1072,10 +1089,11 @@ async function doAction(req) {
       sender: me.name,
       testDetailId: w.test_detail_id,
     });
-  } else if (action === "approve" || action === "skip_review") {
+  } else if ((action === "approve" || action === "skip_review") && !(action === "skip_review" && teamMay && !me.isReviewer)) {
+    // (the reports team skipping the review themselves are not told about it)
     await tell({
       departments: settings.reportsTeam,
-      message: `Report ${action === "approve" ? "reviewed" : "review skipped"} - send the draft to the customer: ${reportTitle(w)}`,
+      message: `Report ${action === "approve" ? "reviewed" : "review skipped"} - send the ${afterCustomer ? "corrected " : ""}draft to the customer: ${reportTitle(w)}`,
       sender: me.name,
       testDetailId: w.test_detail_id,
     });

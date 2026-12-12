@@ -75,6 +75,25 @@ export const ACTIONS_FOR = {
   ],
 };
 
+// Once the draft has been with the customer, a corrected version can also skip the review (the
+// reports team may do it too) or go straight to "Customer accepted" when the customer approved
+// the changes. Shown to the reports team and the reviewers.
+export const AFTER_CUSTOMER_ACTIONS = {
+  prepared: [
+    ["skip_review", "Skip the review (customer's changes)", false, "required"],
+    ["customer_accepted", "Customer approved the changes - wants the final", false, "optional"],
+  ],
+  returned: [
+    ["skip_review", "Skip the review (customer's changes)", false, "required"],
+    ["customer_accepted", "Customer approved the changes - wants the final", false, "optional"],
+  ],
+  in_review: [
+    ["skip_review", "Skip the review (customer's changes)", false, "required"],
+    ["customer_accepted", "Customer approved the changes - wants the final", false, "optional"],
+  ],
+  reviewed: [["customer_accepted", "Customer approved the changes - wants the final", false, "optional"]],
+};
+
 export const NOTE_LABEL = {
   send_review: "Note for the reviewer (optional)",
   skip_review: "Why is the review skipped?",

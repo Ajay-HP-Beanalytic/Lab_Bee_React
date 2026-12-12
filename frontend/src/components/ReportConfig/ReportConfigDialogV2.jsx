@@ -56,6 +56,59 @@ dayjs.extend(advancedFormat);
 
 const SAVE_AFTER_MS = 2500; // saved this long after the last change
 
+// The builder | live preview split: the builder's share of the width (%), changed by dragging
+// the bar between them (double-click: back to the usual), kept for next time
+const SPLIT_KEY = "lb-report-builder-split";
+const SPLIT_DEFAULT = 55;
+const SPLIT_MIN = 25;
+const SPLIT_MAX = 80;
+const savedSplit = () => {
+  const v = Number(localStorage.getItem(SPLIT_KEY));
+  return v >= SPLIT_MIN && v <= SPLIT_MAX ? v : SPLIT_DEFAULT;
+};
+
+function useSplit() {
+  const [split, setSplit] = useState(savedSplit);
+  const [dragging, setDragging] = useState(false);
+  const box = useRef(null);
+  const latest = useRef(split);
+  latest.current = split;
+  const keep = (v) => {
+    try {
+      localStorage.setItem(SPLIT_KEY, String(Math.round(v)));
+    } catch {
+      // kept for this visit only
+    }
+  };
+  const start = (e) => {
+    e.preventDefault();
+    setDragging(true);
+    const move = (ev) => {
+      const r = box.current?.getBoundingClientRect();
+      if (!r?.width) return;
+      const x = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+      setSplit(Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, (x / r.width) * 100)));
+    };
+    const stop = () => {
+      setDragging(false);
+      keep(latest.current);
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", stop);
+      window.removeEventListener("touchmove", move);
+      window.removeEventListener("touchend", stop);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", stop);
+    window.addEventListener("touchmove", move);
+    window.addEventListener("touchend", stop);
+  };
+  const reset = () => {
+    setSplit(SPLIT_DEFAULT);
+    keep(SPLIT_DEFAULT);
+  };
+  return { split, dragging, box, start, reset };
+}
+
 // A logo as a JPG data URL, at most 1200 x 800 px (white behind transparent parts)
 const readLogo = (file) =>
   new Promise((resolve, reject) => {
@@ -189,6 +242,7 @@ const ReportConfigDialogV2 = ({
   const [newVersion, setNewVersion] = useState(false);
   const draftInfo = prefill?.draft || null;
   const [helpOpen, setHelpOpen] = useState(false);
+  const splitter = useSplit();
 
   // ---- starting point ----
   const startFresh = (useLast) => {
@@ -728,12 +782,45 @@ const ReportConfigDialogV2 = ({
         ))}
       </Stepper>
 
-      <DialogContent dividers sx={{ p: 0, display: "flex", minHeight: 0, bgcolor: "#f6f8fa" }}>
-        <Box sx={{ flex: onPreview ? "0 0 55%" : 1, overflowY: "auto", p: 2, minWidth: 0 }}>{renderStepContent(activeStep)}</Box>
+      <DialogContent
+        dividers
+        ref={splitter.box}
+        sx={{ p: 0, display: "flex", minHeight: 0, bgcolor: "#f6f8fa", ...(splitter.dragging ? { userSelect: "none", cursor: "col-resize" } : {}) }}
+      >
+        <Box sx={{ flex: onPreview ? { xs: 1, md: `0 0 ${splitter.split}%` } : 1, overflowY: "auto", p: 2, minWidth: 0 }}>{renderStepContent(activeStep)}</Box>
         {onPreview && (
-          <Box sx={{ flex: "0 0 45%", borderLeft: "1px solid #e3e8ee", minWidth: 0, display: { xs: "none", md: "flex" }, flexDirection: "column", bgcolor: "#fff" }}>
-            {open && <LivePreview config={buildConfig()} version={previewVersion} onPreview={onPreview} large={(fileCounts || []).length > 40} />}
-          </Box>
+          <>
+            {/* drag sideways to make the preview wider or narrower */}
+            <Box
+                title="Drag sideways to resize the preview (double-click: back to the usual size)"
+                onMouseDown={splitter.start}
+                onTouchStart={splitter.start}
+                onDoubleClick={splitter.reset}
+                sx={{
+                  flex: "0 0 8px",
+                  display: { xs: "none", md: "flex" },
+                  alignItems: "center",
+                  justifyContent: "center",
+                  cursor: "col-resize",
+                  bgcolor: splitter.dragging ? "primary.light" : "#e3e8ee",
+                  "&:hover": { bgcolor: "primary.light" },
+                  "&::after": { content: '""', width: 2, height: 32, borderRadius: 1, bgcolor: "rgba(0,0,0,0.35)" },
+                }}
+              />
+            <Box
+              sx={{
+                flex: 1,
+                minWidth: 0,
+                display: { xs: "none", md: "flex" },
+                flexDirection: "column",
+                bgcolor: "#fff",
+                // the drag isn't caught by the preview's own content
+                ...(splitter.dragging ? { pointerEvents: "none" } : {}),
+              }}
+            >
+              {open && <LivePreview config={buildConfig()} version={previewVersion} onPreview={onPreview} large={(fileCounts || []).length > 40} />}
+            </Box>
+          </>
         )}
       </DialogContent>
 

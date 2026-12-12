@@ -164,6 +164,17 @@ export const DATA_PAGE_MODES = [
 ];
 export const dataPageModeOf = (content) => (DATA_PAGE_MODES.some(([k]) => k === content?.graphDataPage) ? content.graphDataPage : "each");
 
+/**
+ * Where new pages start (Photos step > Pages). All on by default, as in the lab's reports; off,
+ * what follows goes on straight after, on the same page when it fits.
+ */
+export const PAGE_BREAKS = [
+  ["afterTables", "New page after Table 03", "Photos (Appendix A), or the graphs, start on a new page"],
+  ["stages", "New page for each batch / test stage", "Each batch's or ESS stage's photos start on a new page"],
+  ["graphs", "New page before the graphs", "A run of graph images starts on a new page (a landscape graph or a Word file always does)"],
+];
+export const pageBreaksOf = (content) => ({ afterTables: true, stages: true, graphs: true, ...(content?.pageBreaks || {}) });
+
 /** Where a report's photos can go, in print order */
 export const PHOTO_PLACES = [
   ["before", "Before test"],

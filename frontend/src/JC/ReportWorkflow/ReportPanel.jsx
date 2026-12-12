@@ -37,6 +37,7 @@ import DocumentPreviewModal from "../../components/DocumentPreviewModal";
 import FinalReleaseBox from "./FinalReleaseBox";
 import {
   ACTIONS_FOR,
+  AFTER_CUSTOMER_ACTIONS,
   FINAL_FROM,
   NOTE_LABEL,
   STAGE_COLORS,
@@ -305,6 +306,15 @@ function MakeFinal({ report, disabled, reason, onDone }) {
           No signatories are set up. Add them in Reports &gt; Settings.
         </Alert>
       )}
+      {(() => {
+        const unsigned = SLOTS.map(([slot]) => people.find((x) => x.id === signers[slot])).filter((p) => p && !p.hasSignature);
+        return unsigned.length ? (
+          <Alert severity="warning" sx={{ mb: 1 }}>
+            No signature image for {[...new Set(unsigned.map((p) => p.name))].join(", ")}: the final will have an empty space to sign by hand. Add the
+            signature in Reports &gt; Settings &gt; Signatories first.
+          </Alert>
+        ) : null;
+      })()}
       <Button size="small" variant="contained" color="success" disabled={disabled || busy || !people.length} onClick={make}>
         {busy ? "Making..." : report.stage === "final_issued" ? "Make a new final Word" : "Make the final Word"}
       </Button>
@@ -352,10 +362,16 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
   // Administration may do every step, also out of the usual order (kept in the history as an override)
   const isAdmin = !!me?.isAdmin;
   const stageActions = (ACTIONS_FOR[report.stage] || []).filter(([, , reviewerOnly]) => !reviewerOnly || me?.isReviewer);
+  // a version corrected after the customer asked for changes: skip the review / customer approved
+  const afterCustomer = !isNew && !!report.draftSentAt;
+  const afterCustomerActions =
+    afterCustomer && (me?.inReportsTeam || me?.isReviewer)
+      ? (AFTER_CUSTOMER_ACTIONS[report.stage] || []).filter(([key]) => !stageActions.some(([k]) => k === key))
+      : [];
   const adminExtra = isAdmin && !isNew
-    ? ADMIN_ACTIONS.filter(([key]) => !stageActions.some(([k]) => k === key))
+    ? ADMIN_ACTIONS.filter(([key]) => ![...stageActions, ...afterCustomerActions].some(([k]) => k === key))
     : [];
-  const actions = [...stageActions, ...adminExtra];
+  const actions = [...stageActions, ...afterCustomerActions, ...adminExtra];
   const valid = report.issues.find((i) => i.status === "valid");
   const drafts = report.files.filter((f) => f.kind === "draft");
   const finalWords = report.files.filter((f) => f.kind === "final_word");
@@ -545,6 +561,8 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         {STAGE_HELP[report.stage]}
+        {afterCustomerActions.length > 0 &&
+          " This version corrects the draft the customer saw: the review can be skipped, or record that the customer approved the changes."}
       </Typography>
       {(showIssued || newestFile) && (
         <Button

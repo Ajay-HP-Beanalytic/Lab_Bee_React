@@ -20,7 +20,7 @@ import {
   pageBreakParagraph,
   tableNumbering,
 } from "./Report_Functions/docxHelpers";
-import { COLUMN_TEXT, FAMILIES, customTablesOf, defaultContent, firstColumnOf, table3Of } from "./reportLayouts";
+import { COLUMN_TEXT, FAMILIES, customTablesOf, defaultContent, firstColumnOf, pageBreaksOf, table3Of } from "./reportLayouts";
 
 // Column widths (percent) for each column kind
 const WIDTH = { eutSerial: 13, test: 17, chamber: 27, profile: 20, medium: 12, duration: 11, observation: 17 };
@@ -105,6 +105,7 @@ export const createTestDetailsInfoTable = (comprehensiveData, reportConfig) => {
     createDataTable([headerRow, ...dataRows]),
     ...notes.map((t) => createCaptionParagraph(t, { alignment: AlignmentType.LEFT })),
     ...table3,
-    pageBreakParagraph(),
+    // photos / graphs on a new page, unless switched off in the builder (Photos step > Pages)
+    ...(pageBreaksOf(content).afterTables ? [pageBreakParagraph()] : []),
   ];
 };

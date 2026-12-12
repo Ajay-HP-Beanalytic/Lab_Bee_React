@@ -84,14 +84,23 @@ export async function prepareGraphFile(file) {
 export const listPhotos = (testDetailId) =>
   axios.get(`${serverBaseAddress}/api/ts1/reports/${testDetailId}/photos`).then((r) => r.data.photos || []);
 
-/** Upload prepared photos in batches of 6 (onProgress(done, total)) */
-export async function uploadPhotos(testDetailId, prepared, { phase, group, layout }, onProgress = () => {}) {
+/**
+ * Upload prepared photos in batches of 6 (onProgress(done, total)). A label (e.g. a sample serial
+ * number) goes on every photo of the upload, printed above or below it (labelPlace top / bottom,
+ * labelAlign left / center / right).
+ */
+export async function uploadPhotos(testDetailId, prepared, { phase, group, layout, label, labelPlace, labelAlign }, onProgress = () => {}) {
   let done = 0;
   for (let i = 0; i < prepared.length; i += 6) {
     const form = new FormData();
     form.append("phase", phase);
     if (group) form.append("group", group);
     if (layout) form.append("layout", layout);
+    if (label) {
+      form.append("label", label);
+      form.append("labelPlace", labelPlace || "top");
+      form.append("labelAlign", labelAlign || "center");
+    }
     for (const p of prepared.slice(i, i + 6)) form.append("files", p.file, p.name);
     await axios.post(`${serverBaseAddress}/api/ts1/reports/${testDetailId}/photos`, form, { timeout: 5 * 60 * 1000 });
     done = Math.min(prepared.length, i + 6);
