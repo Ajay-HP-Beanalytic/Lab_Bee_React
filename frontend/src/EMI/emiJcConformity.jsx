@@ -89,7 +89,9 @@ const EMIJCConformity = ({ control, watch }) => {
       }}
     >
       <Box sx={{ px: 2, py: 1.5, bgcolor: "grey.50" }}>
-        <Typography variant="h5">Statement of Conformity</Typography>
+        <Typography variant="h6" sx={{ color: "#003366" }}>
+          STATEMENT OF CONFORMITY
+        </Typography>
       </Box>
       <Divider />
 

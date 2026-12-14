@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useState } from "react";
 import { EMIJCContext } from "./EMIJCContext";
 import { useForm } from "react-hook-form";
-import { Box, Card, Grid, Typography } from "@mui/material";
+import { Autocomplete, Box, Card, Grid, TextField, Typography } from "@mui/material";
 import _ from "lodash";
 import RenderComponents from "../functions/RenderComponents";
 import RenderTable from "../functions/RenderTable";
@@ -42,6 +42,20 @@ export default function EMIJCStepTwo() {
 
   //Fetch TS2 Testing Users List:
   const [emiUsers, setEMIUsers] = useState([]);
+
+  // RFQ numbers to suggest (the company's first); the number can also be typed in
+  const [rfqOptions, setRfqOptions] = useState([]);
+  const companyName = stepOneFormData?.companyName || "";
+  useEffect(() => {
+    let off = false;
+    axios
+      .get(`${serverBaseAddress}/api/emi-jc/rfq-suggestions`, { params: { company: companyName } })
+      .then((r) => !off && setRfqOptions(r.data || []))
+      .catch(() => {});
+    return () => {
+      off = true;
+    };
+  }, [companyName]);
 
   // When the component mounts, populate the form fields with context data
   useEffect(() => {
@@ -154,18 +168,6 @@ export default function EMIJCStepTwo() {
       type: "datePicker",
       width: "100%",
     },
-    // {
-    //   label: "Quotation Reference Number",
-    //   name: "quoteNumber",
-    //   type: "textField",
-    //   width: "100%",
-    // },
-    // {
-    //   label: "PO Reference Number",
-    //   name: "poNumber",
-    //   type: "textField",
-    //   width: "100%",
-    // },
     {
       label: "Slot Duration(Hours)",
       name: "slotDuration",
@@ -202,6 +204,30 @@ export default function EMIJCStepTwo() {
     },
     // JC Incharge: the "Job card owner" card below (owner and supporting staff)
   ];
+
+  // References (all optional): the slot booking the job card was opened from, the customer's
+  // RFQ, the quotation and the PO
+  const referenceFields = [
+    {
+      label: "Slot Booking ID",
+      name: "slotBookingId",
+      type: "textField",
+      width: "100%",
+    },
+    {
+      label: "Quotation Reference Number",
+      name: "quoteNumber",
+      type: "textField",
+      width: "100%",
+    },
+    {
+      label: "PO Reference Number",
+      name: "poNumber",
+      type: "textField",
+      width: "100%",
+    },
+  ];
+  const rfqNumber = watch("rfqNumber") || "";
 
   //Fields to create Test Performed Table:
   const testPerformedTableColumns = [
@@ -451,7 +477,12 @@ export default function EMIJCStepTwo() {
 
   return (
     <>
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px" }}>
+      <Card sx={{ mt: 2, mb: 1 }}>
+        <Box sx={{ px: 2, pt: 2 }}>
+          <Typography variant="h6" sx={{ color: "#003366" }}>
+            JOB CARD DETAILS
+          </Typography>
+        </Box>
         <Grid
           container
           spacing={2}
@@ -481,23 +512,74 @@ export default function EMIJCStepTwo() {
         </Grid>
       </Card>
 
+      {/* References: slot booking, RFQ, quotation, PO (optional) */}
+      <Card sx={{ mt: 1, mb: 1 }}>
+        <Box sx={{ px: 2, pt: 2 }}>
+          <Typography variant="h6" sx={{ color: "#003366" }}>
+            REFERENCES (OPTIONAL)
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            The slot booking is filled in when the job card is opened from the slot booking; saving links the booking to this job card.
+          </Typography>
+        </Box>
+        <Grid container spacing={2} sx={{ padding: "10px" }}>
+          <Grid item xs={12} sm={6} md={6}>
+            <RenderComponents
+              fields={referenceFields.slice(0, 1)}
+              register={register}
+              control={control}
+              watch={watch}
+              setValue={setValue}
+            />
+            <Autocomplete
+              freeSolo
+              options={rfqOptions}
+              getOptionLabel={(o) => (typeof o === "string" ? o : o.rfqNumber || "")}
+              renderOption={(props, o) => (
+                <li {...props} key={o.rfqNumber}>
+                  <Box>
+                    <b>{o.rfqNumber}</b>
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      {o.companyName}
+                    </Typography>
+                  </Box>
+                </li>
+              )}
+              inputValue={rfqNumber}
+              onInputChange={(e, v) => setValue("rfqNumber", v || "")}
+              onChange={(e, v) => setValue("rfqNumber", typeof v === "string" ? v : v?.rfqNumber || "")}
+              renderInput={(params) => <TextField {...params} label="RFQ Number" sx={{ mt: 1 }} />}
+            />
+          </Grid>
+          <Grid item xs={12} sm={6} md={6}>
+            <RenderComponents
+              fields={referenceFields.slice(1)}
+              register={register}
+              control={control}
+              watch={watch}
+              setValue={setValue}
+            />
+          </Grid>
+        </Grid>
+      </Card>
+
       {/* Job card owner (JC Incharge) and supporting staff */}
       <JCOwnerCard
         lab="ts2"
         owner={jcAllocation.owner}
         supportStaff={jcAllocation.supportStaff}
         savedOwner={jcAllocation.savedOwner}
+        suggestedOwner={jcAllocation.suggestedOwner}
+        suggestedSupport={jcAllocation.suggestedSupport}
         onOwnerChange={(owner) => setJcAllocation((a) => ({ ...a, owner, supportStaff: a.supportStaff.filter((n) => n !== owner) }))}
         onSupportChange={(supportStaff) => setJcAllocation((a) => ({ ...a, supportStaff }))}
       />
 
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px", padding: "10px" }}>
+      <Card sx={{ mt: 1, mb: 2, p: 2 }}>
         <Box>
-          <Box sx={{ px: 2, py: 1, bgcolor: "grey.50" }}>
-            <Typography variant="h5" sx={{ mb: "5px" }}>
-              Tests Performed Details
-            </Typography>
-          </Box>
+          <Typography variant="h6" sx={{ mb: 2, color: "#003366" }}>
+            TESTS PERFORMED
+          </Typography>
 
           {/* <RenderTable
             tableColumns={testPerformedTableColumns}

@@ -227,10 +227,13 @@ export default function EMIJCStepOne() {
 
   return (
     <>
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px" }}>
-        <Box sx={{ px: 2, py: 1, bgcolor: "grey.50" }}>
-          <Typography variant="h5" sx={{ mb: "5px" }}>
-            Customer Details
+      <Card sx={{ mt: 2, mb: 2 }}>
+        <Box sx={{ px: 2, pt: 2 }}>
+          <Typography variant="h6" sx={{ mb: "2px", color: "#003366" }}>
+            SERVICE REQUEST FORM
+          </Typography>
+          <Typography variant="body2" color="textSecondary">
+            (To be filled by the customer)
           </Typography>
         </Box>
 
@@ -275,10 +278,14 @@ export default function EMIJCStepOne() {
         </Grid>
       </Card>
 
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px", padding: "10px" }}>
+      <Card sx={{ mb: 2, p: 2 }}>
         <Box
           sx={{
-            border: "1px solid black",
+            p: 1.5,
+            borderRadius: 2,
+            border: 1,
+            borderColor: "warning.main",
+            bgcolor: "#fff9e6",
           }}
         >
           <Grid item xs={12} sm={6} sx={{ padding: "5px" }}>
@@ -322,17 +329,15 @@ export default function EMIJCStepOne() {
         </Box>
       </Card>
 
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px", padding: "10px" }}>
+      <Card sx={{ mb: 2, p: 2 }}>
         <EMIJCConformity control={control} watch={watch} />
       </Card>
 
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px", padding: "10px" }}>
+      <Card sx={{ mb: 2, p: 2 }}>
         <Box>
-          <Box sx={{ px: 2, py: 1, bgcolor: "grey.50" }}>
-            <Typography variant="h5" sx={{ mb: "5px" }}>
-              EUT Details
-            </Typography>
-          </Box>
+          <Typography variant="h6" sx={{ mb: 2, color: "#003366" }}>
+            EUT/DUT DETAILS
+          </Typography>
 
           <RenderTable
             tableColumns={eutTableColumns}
@@ -345,13 +350,11 @@ export default function EMIJCStepOne() {
         </Box>
       </Card>
 
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px", padding: "10px" }}>
+      <Card sx={{ mb: 2, p: 2 }}>
         <Box>
-          <Box sx={{ px: 2, py: 1, bgcolor: "grey.50" }}>
-            <Typography variant="h5" sx={{ mb: "5px" }}>
-              Test Details
-            </Typography>
-          </Box>
+          <Typography variant="h6" sx={{ mb: 2, color: "#003366" }}>
+            TEST DETAILS
+          </Typography>
 
           <RenderTable
             tableColumns={testsTableColumns}

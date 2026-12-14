@@ -49,6 +49,7 @@ const DETAIL_GROUPS = [
   { title: "Customer", icon: <BusinessIcon fontSize="small" />, labels: ["Company Name", "Company Address", "Customer Name", "Customer Email", "Contact Number", "Project Name"] },
   { title: "Job card", icon: <DescriptionIcon fontSize="small" />, labels: ["JC Open Date", "Item Received Date", "JC Incharge", "JC Status", "JC Close Date", "Last Updated By"] },
   { title: "Testing", icon: <ScienceIcon fontSize="small" />, labels: ["Sample Condition", "Type of Request", "Report Type", "Slot Duration"] },
+  { title: "References", icon: <InfoOutlinedIcon fontSize="small" />, labels: ["Slot Booking ID", "RFQ Number", "Quotation Number", "PO Number"] },
 ];
 
 // "Label: value" -> {label, value} (split at the first ": " only, so values may hold colons)

@@ -5,7 +5,8 @@ import CloseIcon from '@mui/icons-material/Close';
 import TableData from '../components/TableData';
 
 
-export default function CustomModalWithTable({ open, onClose, title, options, onDelete, onUpdate, containTable = false, tableData = [] }) {
+// extra: optional content shown under the details (e.g. the TS2 booking's job card buttons)
+export default function CustomModalWithTable({ open, onClose, title, options, onDelete, onUpdate, containTable = false, tableData = [], extra = null }) {
   return (
     <>
       <Dialog open={open} onClose={onClose}>
@@ -61,6 +62,8 @@ export default function CustomModalWithTable({ open, onClose, title, options, on
             </>
           )}
 
+
+          {extra}
 
           <DialogActions sx={{ justifyContent: 'center' }}>
             <Button variant='contained' sx={{ mx: 2, mb: 1, bgcolor: "orange", color: "white", borderColor: "black" }} onClick={onDelete}>DELETE</Button>

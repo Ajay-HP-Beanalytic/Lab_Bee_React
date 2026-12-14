@@ -77,7 +77,7 @@ function barStyle(ev, rangeStart, rangeMs) {
 // ── Component ──────────────────────────────────────────────────────────────────
 
 // resources : [{ id, title }]
-// events    : [{ id, title, fullTitle?, start, end, resourceId, remarks?, ... }]
+// events    : [{ id, title, fullTitle?, start, end, resourceId, remarks?, infoLines? (more tooltip lines), ... }]
 // onEventClick(event)
 // onSlotClick({ chamberId, date, endDate })
 export default function ChamberGridView({
@@ -595,6 +595,12 @@ export default function ChamberGridView({
                               Remarks: {ev.remarks}
                             </>
                           )}
+                          {(ev.infoLines || []).map((line) => (
+                            <span key={line}>
+                              <br />
+                              {line}
+                            </span>
+                          ))}
                         </Box>
                       }
                     >

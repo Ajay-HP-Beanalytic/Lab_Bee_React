@@ -16,7 +16,7 @@ const NO_STAFF = [];
  * Administration assign anyone in TS2 Testing; the owner is the job card's JC Incharge.
  * TS2: others can take a job card that has no owner yet. The owner chooses the supporting staff.
  */
-export default function JCOwnerCard({ lab = "ts1", owner, supportStaff, savedOwner, onOwnerChange, onSupportChange }) {
+export default function JCOwnerCard({ lab = "ts1", owner, supportStaff, savedOwner, suggestedOwner = "", suggestedSupport = NO_STAFF, onOwnerChange, onSupportChange }) {
   // TS1 reads the job card store; TS2 passes its values in
   const storeOwner = useJobCardStore((s) => s.jcOwner);
   const storeSupport = useJobCardStore((s) => s.jcSupportStaff);
@@ -129,6 +129,13 @@ export default function JCOwnerCard({ lab = "ts1", owner, supportStaff, savedOwn
             />
           </Grid>
         </Grid>
+        {/* TS2: the owner suggested on the slot booking, when this user can't assign it */}
+        {suggestedOwner && !jcOwner && (
+          <Typography variant="body2" color="info.main" display="block" mt={1}>
+            Suggested on the slot booking: <b>{suggestedOwner}</b>
+            {suggestedSupport.length ? ` (supporting: ${suggestedSupport.join(", ")})` : ""}. Only {assigners} can assign it to them.
+          </Typography>
+        )}
         {jcOwner !== savedJcOwner && (
           <Typography variant="caption" color="warning.main" display="block" mt={1}>
             Saved with the job card. {jcOwner ? `${jcOwner} will be notified.` : ""}

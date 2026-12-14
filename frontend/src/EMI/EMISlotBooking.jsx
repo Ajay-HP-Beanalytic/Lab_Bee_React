@@ -56,11 +56,14 @@ import ConfirmationDialog from "../common/ConfirmationDialog";
 import CustomModal from "../common/CustomModalWithTable";
 import useEMIStore from "./EMIStore";
 import HelpCenterIcon from "@mui/icons-material/HelpCenter";
+import { useNavigate } from "react-router-dom";
+import { SlotJobCardBox, SlotOwnerFields, splitSlotNames, useSlotJcOptions, useTs2People } from "./SlotJobCard";
 
 const localizer = momentLocalizer(moment);
 
 const EMISlotBooking = () => {
   const { loggedInUser } = useContext(UserContext);
+  const navigate = useNavigate();
 
   const { getStandardsAsOptions, getTestNamesAsOptions, loadAllEMIData } =
     useEMIStore();
@@ -110,6 +113,10 @@ const EMISlotBooking = () => {
   const [isCustomTest, setIsCustomTest] = useState(false);
   // const [manualSlotDuration, setManualSlotDuration] = useState(false);
   const [openColorCodeInfoDialog, setOpenColorCodeInfoDialog] = useState(false);
+  // the job card of the booking being edited (its owner is then set on the job card)
+  const [editLinkedJc, setEditLinkedJc] = useState(null);
+  const ts2People = useTs2People();
+  const jcOptions = useSlotJcOptions(newBookingAdded);
 
   // Initialize useRef hook
   const emiCalendarRef = useRef(null);
@@ -128,6 +135,8 @@ const EMISlotBooking = () => {
     slot_end_datetime: null,
     slot_duration: "",
     remarks: "",
+    jc_owner: "",
+    jc_support_staff: [],
   };
 
   // Initialize useForm hook
@@ -344,7 +353,7 @@ const EMISlotBooking = () => {
     const has = (...v) => v.some((x) => String(x ?? "").toLowerCase().includes(q));
     setFilteredEventsList(
       onShown.filter((e) =>
-        has(e.chamber_allotted, e.title, e.fullTitle, e.company_name, e.customer_name, e.test_name, e.test_standard, e.slotBookedBy, e.remarks, e.id),
+        has(e.chamber_allotted, e.title, e.fullTitle, e.company_name, e.customer_name, e.test_name, e.test_standard, e.slotBookedBy, e.remarks, e.id, e.jc_number, e.ownerName),
       ),
     );
   }, [searchInputTextOfSlot, emiEventsList, emiResourcesList, hiddenChambers]);
@@ -461,6 +470,22 @@ const EMISlotBooking = () => {
               test_standard: booking.test_standard,
               chamber_allotted: booking.chamber_allotted,
               slot_duration: booking.slot_duration,
+              // job card of the booking, and its owner (the job card's, or the one suggested)
+              jc_number: booking.jc_number || "",
+              jc_id: booking.jc_id || null,
+              jc_status: booking.jc_status || "",
+              jc_incharge: booking.jc_incharge || "",
+              jc_owner: booking.jc_owner || "",
+              jc_support_staff: booking.jc_support_staff || "",
+              ownerName: booking.jc_number ? booking.jc_incharge || "" : booking.jc_owner || "",
+              infoLines: [
+                booking.jc_number ? `Job card: ${booking.jc_number}` : "",
+                booking.jc_number
+                  ? `Owner: ${booking.jc_incharge || "not assigned yet"}`
+                  : booking.jc_owner
+                    ? `Suggested owner: ${booking.jc_owner}`
+                    : "",
+              ].filter(Boolean),
               // Fix: Make sure resource assignment works for all views
               resource: booking.chamber_allotted,
             };
@@ -529,6 +554,7 @@ const EMISlotBooking = () => {
     reset();
     setIsEditingEMISlot(false);
     setEditId("");
+    setEditLinkedJc(null);
     setSelectedChamber("");
     setSelectedStandard("");
     setSelectedTest("");
@@ -541,6 +567,7 @@ const EMISlotBooking = () => {
     setOpenEMISlotBookingDialog(false);
     reset();
     setEditId("");
+    setEditLinkedJc(null);
     setIsEditingEMISlot(false);
     setSelectedChamber("");
     setSelectedStandard("");
@@ -596,6 +623,13 @@ const EMISlotBooking = () => {
       setValue("slot_duration", bookingData.slot_duration);
       setValue("remarks", bookingData.remarks);
       setValue("slotBookedBy", bookingData.slot_booked_by);
+      setValue("jc_owner", bookingData.jc_owner || "");
+      setValue("jc_support_staff", splitSlotNames(bookingData.jc_support_staff));
+      setEditLinkedJc(
+        bookingData.jc_number
+          ? { jcNumber: bookingData.jc_number, owner: bookingData.jc_incharge || "", support: bookingData.jc_incharge_support || "" }
+          : null,
+      );
 
       // BUG FIX: Safely check custom fields with null safety
       setIsCustomStandard(
@@ -646,6 +680,9 @@ const EMISlotBooking = () => {
     reset();
     setIsEditingEMISlot(false);
     setEditId("");
+    setEditLinkedJc(null);
+    setIsCustomStandard(false);
+    setIsCustomTest(false);
 
     setValue("slot_start_datetime", dayjs(slotInfo.start));
     setValue("slot_end_datetime", dayjs(slotInfo.end));
@@ -928,7 +965,7 @@ const EMISlotBooking = () => {
         >
           <Box sx={{ flex: 1, minWidth: 200 }}>
             <SearchBar
-              placeholder="Search chamber, company, test, booked by..."
+              placeholder="Search chamber, company, test, owner, job card, booked by..."
               searchInputText={searchInputTextOfSlot}
               onChangeOfSearchInput={handleSearchChange}
               onClearSearchInput={handleClearSearch}
@@ -975,19 +1012,20 @@ const EMISlotBooking = () => {
             events={filteredEventsList}
             onEventClick={handleEventClick}
             onSlotClick={({ chamberId, date, endDate }) => {
-              reset();
-              setIsEditingEMISlot(false);
-              setEditId("");
+              // open a clean form first, then put in the chamber and times clicked
+              // (opening the form clears it, so filling it in before lost them)
+              handleOpenEMISlotBookingDialog();
+              setIsCustomStandard(false);
+              setIsCustomTest(false);
               const chamber = emiResourcesList.find(
                 (r) => r.resourceId === chamberId,
               );
               if (chamber) setValue("chamber_allotted", chamber.title);
-              setValue("slot_start_datetime", dayjs(date));
-              setValue(
-                "slot_end_datetime",
-                dayjs(endDate ?? new Date(date.getTime() + 60 * 60 * 1000)),
-              );
-              handleOpenEMISlotBookingDialog();
+              const start = dayjs(date);
+              const end = dayjs(endDate ?? new Date(date.getTime() + 60 * 60 * 1000));
+              setValue("slot_start_datetime", start);
+              setValue("slot_end_datetime", end);
+              setValue("slot_duration", end.diff(start, "hour", true).toFixed(2));
             }}
           />
         ) : (
@@ -1037,6 +1075,7 @@ const EMISlotBooking = () => {
                 setValue={setValue}
                 errors={errors}
               />
+              <SlotOwnerFields people={ts2People} watch={watch} setValue={setValue} linkedJc={editLinkedJc} />
             </Box>
           </DialogContent>
           <DialogActions sx={{ justifyContent: "center", p: 3 }}>
@@ -1090,6 +1129,18 @@ const EMISlotBooking = () => {
           { label: `Remarks: ${selectedEvent?.remarks || "N/A"}` },
           { label: `Slot Booked By: ${selectedEvent?.slotBookedBy || "N/A"}` },
         ]}
+        extra={
+          <SlotJobCardBox
+            booking={selectedEvent}
+            jcOptions={jcOptions}
+            onCreate={(bookingId) => navigate("/emi_jobcard", { state: { fromSlot: bookingId } })}
+            onOpen={(jcId) => navigate(`/emi_jobcard/${jcId}`)}
+            onChanged={() => {
+              handleCloseModal();
+              setNewBookingAdded((v) => !v);
+            }}
+          />
+        }
       />
 
       <ConfirmationDialog
@@ -1097,7 +1148,11 @@ const EMISlotBooking = () => {
         onClose={handleCloseDeleteSlotDialog}
         onConfirm={handleDeleteBooking}
         title="Delete Confirmation"
-        contentText="Are you sure you want to delete this slot?"
+        contentText={
+          selectedEvent?.jc_number
+            ? `This booking belongs to job card ${selectedEvent.jc_number}. The job card stays as it is. Delete this slot?`
+            : "Are you sure you want to delete this slot?"
+        }
         confirmButtonText="Delete"
         cancelButtonText="Cancel"
       />

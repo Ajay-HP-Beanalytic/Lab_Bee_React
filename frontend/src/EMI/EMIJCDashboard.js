@@ -462,8 +462,15 @@ export default function EMIJCDashboard() {
 
   /////JC Preview:
   const primaryTS2JCDetailsToPreview = [
-    // { label: `Quotation Number: ${fetchedEMIJCPrimaryData.quoteNumber}` },
-    // { label: `PO Number: ${fetchedEMIJCPrimaryData.poNumber}` },
+    // References (shown when filled in)
+    ...[
+      ["Slot Booking ID", fetchedEMIJCPrimaryData.slotBookingId],
+      ["RFQ Number", fetchedEMIJCPrimaryData.rfqNumber],
+      ["Quotation Number", fetchedEMIJCPrimaryData.quoteNumber],
+      ["PO Number", fetchedEMIJCPrimaryData.poNumber],
+    ]
+      .filter(([, v]) => String(v ?? "").trim())
+      .map(([l, v]) => ({ label: `${l}: ${v}` })),
 
     { label: `Company Name: ${fetchedEMIJCPrimaryData.companyName}` },
     { label: `Company Address: ${fetchedEMIJCPrimaryData.companyAddress}` },
