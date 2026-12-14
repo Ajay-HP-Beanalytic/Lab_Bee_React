@@ -31,6 +31,7 @@ import {
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import SettingsIcon from "@mui/icons-material/Settings";
+import EditNoteIcon from "@mui/icons-material/EditNote";
 import InsightsIcon from "@mui/icons-material/Insights";
 import CloseIcon from "@mui/icons-material/Close";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
@@ -41,6 +42,7 @@ import QrCode2Icon from "@mui/icons-material/QrCode2";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import { STAGE_COLORS, STAGE_TEXT, WAITS_TEXT, downloadIssueQr, dueText, errorText, fmt, loadWorkflowForTest, reportForRow } from "./reportWorkflow";
 import ReportSettingsDialog from "./ReportSettingsDialog";
+import { AmendOlderDialog } from "./Amendments";
 import ReportPanel from "./ReportPanel";
 import FinalReleaseBox from "./FinalReleaseBox";
 import TablePeriodFilter, { usePeriodFilter } from "../../common/TablePeriodFilter";
@@ -181,6 +183,12 @@ function ReportDrawer({ testDetailId, onClose, onChanged }) {
                 load();
                 onChanged();
               }}
+              // the report builder is on the job card page: it opens there with this report's window
+              onGenerateDraft={
+                data.jcId
+                  ? (r) => navigate("/jobcard_dashboard", { state: { openJcId: data.jcId, openReportFor: r.testDetailId } })
+                  : undefined
+              }
             />
           </>
         )}
@@ -242,6 +250,7 @@ function ReportRow({ r, tab, selected, onOpen, navigate }) {
       </TableCell>
       <TableCell>
         {r.reportNumber || "-"}
+        {r.amendingNo && <Chip size="small" color="warning" variant="outlined" label={`Amendment A${r.amendingNo}`} sx={{ ml: 1 }} />}
         {r.reportType && (
           <Typography variant="caption" color="text.secondary" component="div">
             {r.reportType}
@@ -340,6 +349,7 @@ export default function ReportsBoard() {
   const [page, setPage] = useState(0);
   const [perPage, setPerPage] = useState(25);
   const [settings, setSettings] = useState(false);
+  const [amendOlder, setAmendOlder] = useState(false);
   const pf = usePeriodFilter();
   const openId = parseInt(params.get("open")) || null;
 
@@ -427,6 +437,13 @@ export default function ReportsBoard() {
             <Button variant="outlined" startIcon={<InsightsIcon />} onClick={() => navigate("/ts1_reports_insights")}>
               Dashboard
             </Button>
+          )}
+          {data?.me?.inReportsTeam && (
+            <Tooltip title="Amend an issued report, also one issued before Lab Bee (149-A1/...)">
+              <Button variant="outlined" color="warning" startIcon={<EditNoteIcon />} onClick={() => setAmendOlder(true)}>
+                Amend a report
+              </Button>
+            </Tooltip>
           )}
           <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setSettings(true)}>
             Settings
@@ -617,6 +634,16 @@ export default function ReportsBoard() {
       </Paper>
 
       <ReportDrawer testDetailId={openId} onClose={close} onChanged={load} />
+      <AmendOlderDialog
+        open={amendOlder}
+        onClose={() => setAmendOlder(false)}
+        onStarted={(testDetailId) => {
+          setAmendOlder(false);
+          setTab("progress");
+          setParams({ tab: "progress", open: String(testDetailId) });
+          load();
+        }}
+      />
       <ReportSettingsDialog
         open={settings}
         onClose={() => {

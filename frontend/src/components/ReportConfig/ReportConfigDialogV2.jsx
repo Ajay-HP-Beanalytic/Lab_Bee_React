@@ -244,6 +244,17 @@ const ReportConfigDialogV2 = ({
   const [helpOpen, setHelpOpen] = useState(false);
   const splitter = useSplit();
 
+  // An amendment (started in the report's panel): its number (149-A1/...), and the ULR, type and
+  // original issue date of the report it amends - fixed here
+  const amendment = prefill?.amendment || null;
+  const applyAmendment = () => {
+    if (!amendment) return;
+    setTestReportNumber(amendment.reportNumber || "");
+    setUlrNumber(amendment.ulrNumber || "");
+    if (amendment.reportType) setReportType(amendment.reportType);
+    if (amendment.originalIssueDate) setOriginalReportIssueDate(dayjs(amendment.originalIssueDate));
+  };
+
   // ---- starting point ----
   const startFresh = (useLast) => {
     const last = useLast ? prefill?.last : null;
@@ -260,6 +271,7 @@ const ReportConfigDialogV2 = ({
     setLogo(sug.companyLogo ? { on: true, source: "customer", data: sug.companyLogo } : { on: true, source: null, data: null });
     setRestored(null);
     setActiveStep(0);
+    applyAmendment();
   };
 
   const saveStatus = useRef({ baseline: null, snapshot: "" });
@@ -307,6 +319,7 @@ const ReportConfigDialogV2 = ({
     } else {
       startFresh(true);
     }
+    applyAmendment();
     setReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialConfig, prefill]);
@@ -389,6 +402,7 @@ const ReportConfigDialogV2 = ({
     docControl: prefill?.docControl || null,
     signers: prefill?.signers || null, // draft names / designations (Signatories)
     newVersion: !draftInfo?.updatable || newVersion,
+    amendment, // page 1: the original issue date and the table of amendments under the signatures
   });
 
   const previewVersion = JSON.stringify([
@@ -458,7 +472,14 @@ const ReportConfigDialogV2 = ({
           <Box>
             {prefill && <PrefillNotes prefill={prefill} restored={restored} onStartOver={startOver} />}
             <SectionCard title="Report details">
-              <FormControl component="fieldset">
+              {amendment && (
+                <Alert severity="info" sx={{ mb: 1.5 }}>
+                  <b>Amendment A{amendment.no}</b> of report {amendment.originalNumber}: report number {amendment.reportNumber}
+                  {amendment.ulrNumber ? `, the same ULR ${amendment.ulrNumber}` : ""}. Page 1 shows the original issue date and, under the
+                  signatures, the table of amendments. The reason and page numbers are changed in the report's panel.
+                </Alert>
+              )}
+              <FormControl component="fieldset" disabled={!!amendment}>
                 <FormLabel component="legend">Report Type *</FormLabel>
                 <RadioGroup row value={reportType} onChange={(e) => setReportType(e.target.value)}>
                   <FormControlLabel value="NABL" control={<Radio />} label="NABL Report" />
@@ -503,8 +524,9 @@ const ReportConfigDialogV2 = ({
                     margin="normal"
                     value={testReportNumber}
                     onChange={(e) => setTestReportNumber(e.target.value)}
+                    disabled={!!amendment}
                     error={showMissing && missingReportNo}
-                    helperText={showMissing && missingReportNo ? "Needed for every draft" : ""}
+                    helperText={amendment ? "The amendment's number" : showMissing && missingReportNo ? "Needed for every draft" : ""}
                   />
                 </Grid>
                 {reportType === "NABL" && (
@@ -516,7 +538,8 @@ const ReportConfigDialogV2 = ({
                       margin="normal"
                       value={ulrNumber}
                       onChange={(e) => setUlrNumber(e.target.value)}
-                      helperText="Optional on a draft - needed for the final NABL report"
+                      disabled={!!amendment}
+                      helperText={amendment ? "An amendment keeps the ULR of the report it amends" : "Optional on a draft - needed for the final NABL report"}
                     />
                   </Grid>
                 )}
@@ -527,6 +550,7 @@ const ReportConfigDialogV2 = ({
                       value={originalReportIssueDate}
                       onChange={(v) => setOriginalReportIssueDate(v)}
                       format="DD-MM-YYYY"
+                      disabled={!!amendment}
                       slotProps={{ textField: { fullWidth: true, margin: "normal" } }}
                     />
                   </LocalizationProvider>

@@ -58,22 +58,29 @@ const labelParagraph = (p, size, inTable, place) => {
   });
 };
 
+const labelOf = (p) => ((p?.label || "").trim() ? { ...p, label: p.label.trim() } : null);
+const labelPlaceOf = (p) => (labelOf(p) ? (p.labelPlace === "bottom" ? "bottom" : "top") : null);
+
 // A photo with its label (above or below it) and its caption under it. In the photo table
 // nothing is "keep with next": the row can't break across pages anyway, and a kept row would drag
 // the rows after it (and the headings before it) onto the next page, leaving a near-empty page behind.
-const photoParagraphs = (p, layout, inTable = false) => {
+// room: in a row of two, the label places of the other photo - an empty line of a label's height
+// is kept where only the other photo has a label, so the two photos (and captions) line up.
+const photoParagraphs = (p, layout, inTable = false, room = {}) => {
   const size = fit(p, layout);
-  const label = (p.label || "").trim() ? { ...p, label: p.label.trim() } : null;
+  const label = labelOf(p);
   const below = label && p.labelPlace === "bottom";
+  const top = label && !below;
+  const blank = (place) => labelParagraph({ ...p, label: "\u00A0", labelAlign: "center" }, size, inTable, place);
   return [
-    ...(label && !below ? [labelParagraph(label, size, inTable, "top")] : []),
+    ...(top ? [labelParagraph(label, size, inTable, "top")] : room.top ? [blank("top")] : []),
     new Paragraph({
       alignment: AlignmentType.CENTER,
       keepNext: !inTable && (!!p.caption || !!below),
-      spacing: { before: label && !below ? 0 : 80, after: p.caption || below ? 20 : 80 },
+      spacing: { before: top || room.top ? 0 : 80, after: p.caption || below || room.bottom ? 20 : 80 },
       children: [new ImageRun({ data: p.dataUrl, transformation: size })],
     }),
-    ...(below ? [labelParagraph(label, size, inTable, "bottom")] : []),
+    ...(below ? [labelParagraph(label, size, inTable, "bottom")] : room.bottom ? [blank("bottom")] : []),
     ...(p.caption
       ? [
           new Paragraph({
@@ -104,10 +111,16 @@ function layoutPhotos(list) {
     }
     const rows = [];
     for (let i = 0; i < run.length; i += 2) {
+      const [a, b] = [run[i], run[i + 1]];
+      // where the other photo of the row has a label, this one keeps the same room
+      const roomFor = (other) => ({ top: labelPlaceOf(other) === "top", bottom: labelPlaceOf(other) === "bottom" });
       rows.push(
         new TableRow({
           cantSplit: true,
-          children: [cell(photoParagraphs(run[i], "half", true)), cell(run[i + 1] ? photoParagraphs(run[i + 1], "half", true) : [new Paragraph({ children: [] })])],
+          children: [
+            cell(photoParagraphs(a, "half", true, b ? roomFor(b) : {})),
+            cell(b ? photoParagraphs(b, "half", true, roomFor(a)) : [new Paragraph({ children: [] })]),
+          ],
         })
       );
     }

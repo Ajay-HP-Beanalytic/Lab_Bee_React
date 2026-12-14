@@ -75,6 +75,16 @@ export default function PublicReportPage() {
               <Typography component="dd" sx={{ m: 0, fontWeight: 600 }}>
                 {info.reportNumber}
               </Typography>
+              {info.amendment && (
+                <>
+                  <Typography component="dt" color="text.secondary">
+                    Amendment
+                  </Typography>
+                  <Typography component="dd" sx={{ m: 0 }}>
+                    A{info.amendment.no} to report {info.amendment.originalNumber}
+                  </Typography>
+                </>
+              )}
               {info.ulrNumber && (
                 <>
                   <Typography component="dt" color="text.secondary">

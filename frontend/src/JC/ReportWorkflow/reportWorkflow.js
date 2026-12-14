@@ -94,6 +94,49 @@ export const AFTER_CUSTOMER_ACTIONS = {
   reviewed: [["customer_accepted", "Customer approved the changes - wants the final", false, "optional"]],
 };
 
+// An amendment of an issued report needs no review: from "Prepared" the amended draft goes
+// straight to the customer (the other stages are as usual)
+export const AMEND_ACTIONS_FOR = {
+  prepared: [["draft_sent", "Amended draft sent to the customer", false, "optional"]],
+  returned: [["draft_sent", "Amended draft sent to the customer", false, "optional"]],
+};
+
+export const AMEND_STAGE_HELP = {
+  prepared:
+    "Correct the report in the report builder, or in Word (download, edit, upload), then send the amended draft to the customer. No review is needed.",
+  returned: "Upload the corrected Word version, then send the amended draft to the customer.",
+  draft_sent: "The amended draft is with the customer. Record their answer.",
+  changes_requested: "The customer asked for more changes. Upload the corrected Word version.",
+  accepted:
+    "The customer approved the amended draft. Make the amended final from the Word version, check it, save it as PDF and upload the PDF: it replaces the earlier issue on the same customer link.",
+};
+
+export const ASKED_BY_TEXT = { customer: "Customer", lab: "Laboratory" };
+
+/** 149/2611/HT/MISTRAL and 1 -> 149-A1/2611/HT/MISTRAL (as the server makes it) */
+export const amendedNumber = (original, n) => {
+  const base = String(original || "")
+    .trim()
+    .replace(/-A\d+(?=\/|$)/i, "");
+  const at = base.indexOf("/");
+  return at > 0 ? `${base.slice(0, at)}-A${n}${base.slice(at)}` : `${base}-A${n}`;
+};
+
+const changed = (r) => {
+  reportsChanged();
+  return r.data;
+};
+/** Start an amendment: { reason, pages, askedBy } (+ originalNumber, originalIssueDate, reportType, ulrNumber, amendNo for a report issued before Lab Bee) */
+export const startAmendment = (testDetailId, body) =>
+  axios.post(`${serverBaseAddress}/api/ts1/reports/${testDetailId}/amend`, body).then(changed);
+export const updateAmendment = (testDetailId, body) =>
+  axios.put(`${serverBaseAddress}/api/ts1/reports/${testDetailId}/amend`, body).then(changed);
+export const cancelAmendment = (testDetailId, reason) =>
+  axios.post(`${serverBaseAddress}/api/ts1/reports/${testDetailId}/amend/cancel`, { reason }).then(changed);
+/** A job card's tests and their reports, to pick the one to amend */
+export const loadAmendOptions = (jcNumber) =>
+  axios.get(`${serverBaseAddress}/api/ts1/reports/amend-options`, { params: { jcNumber } }).then((r) => r.data);
+
 export const NOTE_LABEL = {
   send_review: "Note for the reviewer (optional)",
   skip_review: "Why is the review skipped?",

@@ -5,7 +5,12 @@ import { disclaimerPoints, reportDisclaimerNoteText } from "./reportConstants";
 // 11 pt; the "Disclaimer" heading 12 pt, as in the lab's reports
 const run = (text, opts = {}) => new TextRun({ text, size: 22, font: "Calibri", color: "000000", ...opts });
 
-/** Disclaimer (5 points + the reproduction note) and the end-of-report line */
+/**
+ * Disclaimer (5 points + the reproduction note) and the end-of-report line. Only the heading is
+ * kept with its first point and the note with the end line: the points may run on to the next
+ * page, so the disclaimer doesn't jump to a new page as one block and leave a gap that can't be
+ * deleted in Word.
+ */
 export const endOfTheReportLine = () => [
   new Paragraph({
     alignment: AlignmentType.LEFT,
@@ -17,7 +22,6 @@ export const endOfTheReportLine = () => [
     (point) =>
       new Paragraph({
         alignment: AlignmentType.LEFT,
-        keepNext: true,
         bullet: { level: 0 },
         spacing: { after: 60 },
         children: [run(point)],
