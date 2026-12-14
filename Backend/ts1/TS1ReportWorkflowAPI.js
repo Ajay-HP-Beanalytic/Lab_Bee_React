@@ -948,8 +948,8 @@ async function noteDraft(req, data) {
 
 // What each action needs: the stages it starts from, where it goes, reviewer only, note needed.
 // Once the draft has been with the customer (a report corrected after the customer asked for
-// changes), the reports team may also skip the review (teamAfterCustomer) and record that the
-// customer approved the corrected report straight away (afterCustomerFrom).
+// changes), the team may record that the customer approved the corrected report straight away
+// (afterCustomerFrom).
 const AFTER_CUSTOMER_STAGES = ["prepared", "returned", "in_review", "reviewed"];
 const ACTIONS = {
   send_review: {
@@ -970,11 +970,10 @@ const ACTIONS = {
     note: "Say what needs to change",
     label: "Returned with comments",
   },
+  // anyone may skip the review, giving the reason (kept in the history)
   skip_review: {
     from: ["prepared", "returned", "in_review"],
     to: "reviewed",
-    reviewer: true,
-    teamAfterCustomer: true,
     note: "Give the reason for skipping the review",
     label: "Review skipped",
   },
@@ -1021,12 +1020,7 @@ async function doAction(req) {
   if (!w) throw fail(404, "Generate or upload the report first");
   // the draft went to the customer before: this version is a correction they asked for
   const afterCustomer = !!w.draft_sent_at;
-  const teamMay =
-    spec.teamAfterCustomer &&
-    afterCustomer &&
-    AFTER_CUSTOMER_STAGES.includes(w.stage) &&
-    me.inReportsTeam;
-  if (spec.reviewer && !teamMay) needReviewer(me);
+  if (spec.reviewer) needReviewer(me);
   const amending = spec.amendFrom ? !!(await openAmendmentOf(w)) : false;
   const from = [
     ...spec.from,
@@ -1125,8 +1119,15 @@ async function doAction(req) {
       sender: me.name,
       testDetailId: w.test_detail_id,
     });
-  } else if ((action === "approve" || action === "skip_review") && !(action === "skip_review" && teamMay && !me.isReviewer)) {
-    // (the reports team skipping the review themselves are not told about it)
+  } else if (action === "skip_review" && !me.isReviewer) {
+    // skipped by someone other than a reviewer: the reviewers hear it (it may have been waiting for them)
+    await tell({
+      userIds: await reviewerIds(),
+      message: `Review skipped by ${me.name}: ${reportTitle(w)}${said}`,
+      sender: me.name,
+      testDetailId: w.test_detail_id,
+    });
+  } else if (action === "approve" || action === "skip_review") {
     await tell({
       departments: settings.reportsTeam,
       message: `Report ${action === "approve" ? "reviewed" : "review skipped"} - send the ${afterCustomer ? "corrected " : ""}draft to the customer: ${reportTitle(w)}`,

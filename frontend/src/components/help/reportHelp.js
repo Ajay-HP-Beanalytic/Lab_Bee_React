@@ -49,7 +49,7 @@ export const REPORT_HELP = {
     {
       heading: "5. Review, customer and final",
       points: [
-        "Prepared - send the latest version for review (Quality team / Lab Manager), or the reviewer can skip the review.",
+        "Prepared - send the latest version for review (Quality team / Lab Manager), or skip the review (anyone can, giving the reason; the reviewers are told).",
         "Returned by reviewer - correct the report (update the draft, or upload a corrected Word version) and send it for review again.",
         "Reviewed - send the draft to the customer and mark it sent. Then record their answer: accepted, or changes asked for (then a new draft version is made).",
         "Final - after the customer accepts and Accounts mark the job card OK (payment / PO): 1. Make the final Word (signatures, names, NABL mark and final issue date are put in, the DRAFT mark taken out), 2. check it, save it as PDF in Word and upload the PDF. The customer link and its QR code are made for that PDF.",
