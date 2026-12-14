@@ -3,9 +3,12 @@
 // Order of checks:
 //  1. Confidentiality policy  -> "confidential" (staff only, nothing sent to AI)
 //  2. Internal staff mail     -> "internal" (no AI; attached to the thread later)
-//  3. Claude extraction       -> "analysed"
+//  3. AI extraction           -> "analysed"
 //
-// Claude is reached through Microsoft Foundry when ANTHROPIC_FOUNDRY_API_KEY is
+// The AI is the lab's own model (localAi.js, localIntakeAgent.js) unless
+// AI_PROVIDER=claude. The Claude settings below are then used.
+//
+// With AI_PROVIDER=claude, Claude is reached through Microsoft Foundry when ANTHROPIC_FOUNDRY_API_KEY is
 // set, otherwise through the Claude API with ANTHROPIC_API_KEY.
 //   CLAUDE_PROVIDER      - "anthropic" or "foundry" (optional, see getClient)
 //   ANTHROPIC_FOUNDRY_API_KEY, ANTHROPIC_FOUNDRY_RESOURCE (or ANTHROPIC_FOUNDRY_BASE_URL)
@@ -13,6 +16,7 @@
 //   INTERNAL_DOMAINS     - staff email domains (default beanalytic.com)
 
 const { forFeature } = require("./claudeClient");
+const { isLocalAi } = require("./localAi");
 const { checkConfidential } = require("./confidentialityPolicy");
 const { prepareAttachments } = require("./attachmentContent");
 const { normalizeEut } = require("./normalize");
@@ -247,6 +251,12 @@ const analyzeEmail = async (bundle, { useAi = true, staffApproved = false } = {}
     return { ...base, decision: "would_send_to_ai", reasons: [] };
   }
 
+  if (isLocalAi()) {
+    const { analyzeEmailLocal } = require("./localIntakeAgent"); // loaded here: it uses this file's prompt and schema
+    const out = await analyzeEmailLocal(bundle);
+    return { decision: "analysed", reasons: [], model: out.model, usage: out.usage, result: out.result, attachmentNotes: out.notes };
+  }
+
   const model = process.env.CLAUDE_INTAKE_MODEL || "claude-opus-5-5";
   // Large RFQ sheets (dozens of tests) need a big output budget; the SDK requires
   // streaming for requests that may run long, so stream and wait for the result.
@@ -295,7 +305,7 @@ module.exports = {
   isInternal,
   isForward,
   FREE_MAIL_DOMAINS,
-  // for the local-model comparison (intake/localIntakeAgent.js)
+  // for the local model (localIntakeAgent.js)
   SYSTEM_PROMPT,
   ANALYSIS_SCHEMA,
   renderEmail,

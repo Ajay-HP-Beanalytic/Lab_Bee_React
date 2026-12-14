@@ -15,6 +15,8 @@
 
 const { db } = require("../../db");
 const { forFeature } = require("../intake/claudeClient");
+const { isLocalAi, isOffline } = require("../intake/localAi");
+const { keepWrittenValues } = require("./valuesCheck");
 const { createMatcher } = require("../masterData/testNameMatcher");
 const { calculatePrice } = require("../masterData/priceCalculator");
 const { PARAMS, METHODS } = require("../masterData/durationCalculator");
@@ -33,6 +35,8 @@ const departmentOf = (t) => DEPARTMENTS[String(t.test_category || "").toLowerCas
 // Every duration parameter the AI may fill (all methods, without buffer / minimum)
 const PARAM_KEYS = [...new Map(Object.values(PARAMS).flat().map((p) => [p[0], p])).values()];
 
+const labelOf = (key) => PARAM_KEYS.find(([k]) => k === key)?.[1] || key;
+
 const SYSTEM_PROMPT = `You prepare test lines for a quotation of BE Analytic Solutions, an environmental (TS1) and EMI/EMC (TS2) test laboratory.
 For each requested test you get its name, standard, conditions and unit under test. Return its parts:
 - Normally one part. If the request is really several separate tests that are done and priced separately (e.g. "IP67" = IP6X dust + IPX7 immersion; "thermal cycling and damp heat"), return one part per separate test.
@@ -49,7 +53,10 @@ For each requested test you get its name, standard, conditions and unit under te
 - start_from: for temperature cycling, "high" or "low" if the request says which extreme comes first, otherwise "not_stated".
 - note: one short line on anything unclear, or a value the customer still has to give (empty if nothing).`;
 
-function outputSchema(codes) {
+// local: lists and texts get a limit, because the local model can run on for ever
+// (Claude's structured outputs do not take these limits)
+function outputSchema(codes, local = false) {
+  const limit = (n) => (local ? { maxItems: n } : {});
   const numberKeys = PARAM_KEYS.map(([k]) => k).filter((k) => k !== "start_from");
   const part = {
     type: "object",
@@ -58,6 +65,7 @@ function outputSchema(codes) {
       test_type_code: { type: "string", enum: [...codes, "NONE"] },
       values: {
         type: "array",
+        ...limit(10),
         items: {
           type: "object",
           properties: { name: { type: "string", enum: numberKeys }, value: { type: "number" } },
@@ -66,7 +74,7 @@ function outputSchema(codes) {
         },
       },
       start_from: { type: "string", enum: ["high", "low", "not_stated"] },
-      note: { type: "string" },
+      note: { type: "string", ...(local && { maxLength: 200 }) },
     },
     required: ["name", "test_type_code", "values", "start_from", "note"],
     additionalProperties: false,
@@ -76,9 +84,10 @@ function outputSchema(codes) {
     properties: {
       tests: {
         type: "array",
+        ...limit(1),
         items: {
           type: "object",
-          properties: { test_id: { type: "integer" }, parts: { type: "array", items: part } },
+          properties: { test_id: { type: "integer" }, parts: { type: "array", ...limit(6), items: part } },
           required: ["test_id", "parts"],
           additionalProperties: false,
         },
@@ -119,51 +128,75 @@ async function readValues(requestId, { by = null, force = false } = {}) {
   const typeByCode = new Map(types.map((t) => [t.code, t]));
   const model = process.env.CLAUDE_QUOTE_MODEL || process.env.CLAUDE_INTAKE_MODEL || "claude-sonnet-5-5";
   const catalogue = types.map((t) => `${t.department} ${t.code}: ${t.name}${t.aliases ? ` (also: ${t.aliases})` : ""}`).join("\n");
-  const response = await forFeature("test_lines").messages.create({
-    model,
-    max_tokens: 8000,
-    system: [{ type: "text", text: `${SYSTEM_PROMPT}\n\nTest type catalogue:\n${catalogue}`, cache_control: { type: "ephemeral" } }],
-    output_config: { format: { type: "json_schema", schema: outputSchema(types.map((t) => t.code)) } },
-    messages: [
-      {
-        role: "user",
-        content: JSON.stringify({
-          summary: request.technical_notes || "",
-          tests: tests.map((t) => ({
-            test_id: t.id,
-            department: departmentOf(t),
-            name: t.test_name,
-            // A line split from a combined request: read as this part only, never split again
-            ...(isPart(t) ? { part_of: t.requested_as, do_not_split: true } : {}),
-            category: t.test_category,
-            standard: [t.standard_reference, t.method_or_section, t.procedure_or_category].filter(Boolean).join(" · "),
-            conditions: t.special_requirements,
-            unit_under_test: t.eut_name,
-            quantity: t.eut_quantity,
-          })),
-        }),
-      },
-    ],
-  });
-  const text = response.content.find((c) => c.type === "text");
-  if (!text || response.stop_reason !== "end_turn") throw new Error(`No complete answer from the model (${response.stop_reason})`);
+  const local = isLocalAi();
+  // The local model copied the example "16 hrs = 960" as a value, so it gets the rule only
+  const prompt = local ? SYSTEM_PROMPT.replace("(16 hrs = 960, 30 min = 30)", "(hours x 60)") : SYSTEM_PROMPT;
+  const ask = async (batch) => {
+    const response = await forFeature("test_lines").messages.create({
+      model,
+      max_tokens: local ? 1500 : 8000, // one test needs about 200; the local model sometimes runs on
+      system: [{ type: "text", text: `${prompt}\n\nTest type catalogue:\n${catalogue}`, cache_control: { type: "ephemeral" } }],
+      output_config: { format: { type: "json_schema", schema: outputSchema(types.map((t) => t.code), local) } },
+      messages: [
+        {
+          role: "user",
+          content: JSON.stringify({
+            summary: request.technical_notes || "",
+            tests: batch.map((t) => ({
+              test_id: t.id,
+              department: departmentOf(t),
+              name: t.test_name,
+              // A line split from a combined request: read as this part only, never split again
+              ...(isPart(t) ? { part_of: t.requested_as, do_not_split: true } : {}),
+              category: t.test_category,
+              standard: [t.standard_reference, t.method_or_section, t.procedure_or_category].filter(Boolean).join(" · "),
+              conditions: t.special_requirements,
+              unit_under_test: t.eut_name,
+              quantity: t.eut_quantity,
+            })),
+          }),
+        },
+      ],
+    });
+    const text = response.content.find((c) => c.type === "text");
+    if (!text || response.stop_reason !== "end_turn") throw new Error(`No complete answer from the model (${response.stop_reason})`);
+    return { tests: JSON.parse(text.text).tests, model: response.model || model };
+  };
+
+  // Claude reads all tests at once; the local model skips some, so it gets one at a time
+  let usedModel = model;
+  const answers = [];
+  for (const batch of local ? tests.map((t) => [t]) : [tests]) {
+    let out;
+    try {
+      out = await ask(batch);
+    } catch (err) {
+      if (!local || isOffline(err)) throw err;
+      console.error(`[tests] test ${batch[0].id} not read by the local AI: ${err.message}`); // stays unread, staff enter it
+      continue;
+    }
+    usedModel = out.model;
+    answers.push(...(local ? out.tests.slice(0, 1).map((r) => ({ ...r, test_id: batch[0].id })) : out.tests));
+  }
 
   const byId = new Map(tests.map((t) => [t.id, t]));
   let read = 0;
   let split = 0;
-  for (const r of JSON.parse(text.text).tests) {
+  for (const r of answers) {
     const t = byId.get(r.test_id);
     if (!t || !r.parts?.length) continue;
     const lineOf = (p) => {
       let type = p.test_type_code === "NONE" ? null : typeByCode.get(p.test_type_code);
       if (type && departmentOf(t) && type.department !== departmentOf(t)) type = null;
-      const values = Object.fromEntries((p.values || []).map((v) => [v.name, v.value]));
+      let values = Object.fromEntries((p.values || []).map((v) => [v.name, v.value]));
+      let removed = [];
+      if (local) ({ values, removed } = keepWrittenValues(values, [t.test_name, t.requested_as, t.procedure_or_category, t.special_requirements].filter(Boolean).join(" ")));
       if (p.start_from === "high" || p.start_from === "low") values.start_from = p.start_from;
       return {
         test_type_id: type?.id || null,
         quote_values: JSON.stringify(values),
         values_source: "ai",
-        values_note: String(p.note || "").slice(0, 500) || null,
+        values_note: [p.note, removed.length ? `Not in the request, left out: ${removed.map(labelOf).join(", ")}` : ""].filter(Boolean).join(" · ").slice(0, 500) || null,
         values_by: by,
         values_at: new Date(),
       };
@@ -187,7 +220,7 @@ async function readValues(requestId, { by = null, force = false } = {}) {
     userId: by,
     note: `${read} test(s) read${split ? `, ${split} split into separate tests` : ""}`,
   });
-  return { read, split, model };
+  return { read, split, model: usedModel };
 }
 
 // A new line copied from a requested test (split)

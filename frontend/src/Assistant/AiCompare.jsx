@@ -242,7 +242,7 @@ export default function AiCompare() {
         )}
       </Box>
       <Typography variant="body2" color="text.secondary" mb={1.5}>
-        Pick an email the AI already read. Lab Bee shows Claude's answer and reads the same email with the local model, with the same instructions. Nothing in the
+        Pick an email that Claude read earlier. Lab Bee shows Claude's stored answer and reads the same email with the local model. Nothing in the
         enquiries changes. Confidential emails are not listed.
         {scores && Number(scores.good) + Number(scores.partly) + Number(scores.wrong) > 0 && (
           <>
@@ -325,7 +325,7 @@ export default function AiCompare() {
               </Typography>
 
               <Box display="flex" gap={1} flexWrap="wrap" mb={1}>
-                {["claude", "local"].map((engine) => {
+                {(meta?.claude_enabled ? ["claude", "local"] : ["local"]).map((engine) => {
                   const r = latest(engine);
                   const busy = r?.status === "running";
                   return (

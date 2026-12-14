@@ -1,5 +1,7 @@
 # Local AI and Claude cost work: progress and resume guide
 
+> **Update 14 Dec 2026:** Claude is no longer used. Lab Bee reads emails with the local AI on the GPU PC. See [LOCAL_LLM_LAPTOP_GUIDE.md](LOCAL_LLM_LAPTOP_GUIDE.md), "Lab Bee uses only the local AI". The parts below about the Claude key, cost and credits are history.
+
 **Paused on:** 2 Dec 2026  
 **Branch:** `feature/local-llm-in-server` (from `main` after PR #52)  
 **Committed:** nothing yet. Every change below is only in the working copy.  

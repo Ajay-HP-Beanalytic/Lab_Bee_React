@@ -7,6 +7,7 @@ const { storeEmailFiles, listForRequest, filePath } = require("./enquiry/attachm
 const { getDraft, linkQuotation } = require("./enquiry/draftQuote");
 const customerProfile = require("./enquiry/customerProfile");
 const testLines = require("./enquiry/testLines");
+const { isLocalAi } = require("./intake/localAi");
 const { dashboard, exportData } = require("./enquiry/dashboard");
 const futureScope = require("./enquiry/futureScope");
 const access = require("../access/accessControl");
@@ -125,6 +126,7 @@ const intakeAPIs = (app) => {
       ]);
       res.json({
         request,
+        local_ai: isLocalAi(), // the AI is the lab's own model, not Claude
         euts,
         tests,
         emails,

@@ -1198,10 +1198,15 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
         <DialogTitle>Send this confidential email to the AI?</DialogTitle>
         <DialogContent>
           <DialogContentText>
-            The customer's email and all its attachments (including scanned documents and images) will be sent to the AI
-            service (Claude, Anthropic) to extract the test details. Your name will be recorded against this decision.
+            {data?.local_ai
+              ? "Lab Bee's own AI, on the lab's computer, will read the customer's email and its attachments (PDF, Excel and Word text; scanned documents and images are not read). Nothing is sent to Claude or any other outside AI service. Your name will be recorded against this decision."
+              : "The customer's email and all its attachments (including scanned documents and images) will be sent to the AI service (Claude, Anthropic) to extract the test details. Your name will be recorded against this decision."}
           </DialogContentText>
-          <DialogContentText mt={1.5}>Only continue if the customer's confidentiality terms allow it.</DialogContentText>
+          <DialogContentText mt={1.5}>
+            {data?.local_ai
+              ? "Check every detail it fills in against the email."
+              : "Only continue if the customer's confidentiality terms allow it."}
+          </DialogContentText>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirmAi(false)} disabled={working}>

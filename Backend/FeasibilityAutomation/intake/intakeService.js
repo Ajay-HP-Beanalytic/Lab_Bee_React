@@ -7,6 +7,7 @@ const graph = require("../mailSource/graphAdapter");
 const { parseEmail } = require("../mailSource/parseEmail");
 const { analyzeEmail } = require("./emailIntakeAgent");
 const { inputTokens } = require("./modelPrices");
+const { isOffline } = require("./localAi");
 const { storeEmailFiles } = require("../enquiry/attachments");
 
 const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => rows);
@@ -74,7 +75,7 @@ const processMessage = async (graphMessageId, { dryRun = false } = {}) => {
   try {
     out = await analyzeEmail(bundle);
   } catch (err) {
-    out = { decision: "error", reasons: [], attachmentNotes: [], error: err.message };
+    out = { decision: "error", reasons: [], attachmentNotes: [], error: err.message, offline: isOffline(err) };
   }
 
   if (dryRun) return { status: "dry_run", subject: msg.subject, ...out };
@@ -101,12 +102,15 @@ const processMessage = async (graphMessageId, { dryRun = false } = {}) => {
     error: out.error || null,
   };
 
+  // While the local AI is switched off, the mail waits: it does not count as a
+  // failed attempt, so it is read when the AI is back, however long that takes
+  const attempt = out.offline ? 0 : 1;
   let id;
   if (existing.length) {
     id = existing[0].id;
-    await query("UPDATE inbound_emails SET ?, attempts = attempts + 1 WHERE id = ?", [row, id]);
+    await query("UPDATE inbound_emails SET ?, attempts = attempts + ? WHERE id = ?", [row, attempt, id]);
   } else {
-    id = (await query("INSERT INTO inbound_emails SET ?, attempts = 1", [row])).insertId;
+    id = (await query("INSERT INTO inbound_emails SET ?, attempts = ?", [row, attempt])).insertId;
   }
   // Keep the files so staff can open them from the enquiry (also for confidential mails)
   try {
@@ -154,7 +158,11 @@ const runIntakeOnce = async ({ since, top = 100, dryRun = false, onMail = () => 
        ORDER BY id LIMIT 10`,
       [MAX_ATTEMPTS],
     );
-    for (const f of failed) record({ ...(await run(f.graph_message_id, f.subject)), retried: true });
+    for (const f of failed) {
+      const r = await run(f.graph_message_id, f.subject);
+      record({ ...r, retried: true });
+      if (r.offline) break; // the others would fail the same way
+    }
   }
   return summary;
 };

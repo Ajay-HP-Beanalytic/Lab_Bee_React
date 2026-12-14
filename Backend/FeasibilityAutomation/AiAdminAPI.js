@@ -10,7 +10,8 @@ const { db } = require("../db");
 const access = require("../access/accessControl");
 const aiUsage = require("./intake/aiUsage");
 const { analyzeEmail } = require("./intake/emailIntakeAgent");
-const { analyzeEmailLocal, serverInfo } = require("./intake/localIntakeAgent");
+const { analyzeEmailLocal } = require("./intake/localIntakeAgent");
+const { serverInfo, isLocalAi } = require("./intake/localAi");
 const { fetchBundle } = require("./intake/intakeService");
 
 const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => rows);
@@ -68,7 +69,7 @@ const emailFor = async (emailId) => {
     `SELECT ie.id, ie.subject, ie.from_name, ie.from_address, ie.received_at, ie.classification, ie.extracted,
             ie.model, ie.input_tokens, ie.output_tokens, ie.attachment_names, ie.attachment_notes,
             ie.graph_message_id, ie.mailbox, ie.request_id, ie.ai_released_by
-       FROM inbound_emails ie WHERE ie.id = ? AND ie.decision = 'analysed'`,
+       FROM inbound_emails ie WHERE ie.id = ? AND ie.decision = 'analysed' AND ie.model LIKE 'claude%'`,
     [emailId],
   );
   if (!mail) throw fail(404, "Email not found, or it was not read by the AI (confidential and internal mails are not compared)");
@@ -89,7 +90,7 @@ const startRun = async (emailId, engine, userId) => {
   try {
     if (engine === "local") {
       await serverInfo().catch(() => {
-        throw fail(503, "The local model is offline (systemctl start llm-chat on the server)");
+        throw fail(503, "The local AI is offline (GPU PC switched off, asleep or not reachable)");
       });
     }
     const res = await query("INSERT INTO ai_model_comparisons SET ?", [{ email_id: mail.id, engine, status: "running", created_by: userId }]);
@@ -126,8 +127,8 @@ const startRun = async (emailId, engine, userId) => {
           model: out.model,
           result: JSON.stringify(out.result),
           seconds: out.seconds,
-          input_tokens: out.usage.prompt_tokens,
-          output_tokens: out.usage.completion_tokens,
+          input_tokens: out.usage.input_tokens,
+          output_tokens: out.usage.output_tokens,
           cost_usd: 0,
           notes: JSON.stringify(out.notes),
         };
@@ -201,7 +202,7 @@ const aiAdminAPIs = (app) => {
                 (SELECT COUNT(*) FROM ai_model_comparisons c WHERE c.email_id = ie.id AND c.engine = 'local' AND c.status = 'done') AS local_runs,
                 (SELECT c.verdict FROM ai_model_comparisons c WHERE c.email_id = ie.id AND c.engine = 'local' AND c.verdict IS NOT NULL ORDER BY c.id DESC LIMIT 1) AS local_verdict
            FROM inbound_emails ie
-          WHERE ie.decision = 'analysed' AND ie.ai_released_by IS NULL ${where}
+          WHERE ie.decision = 'analysed' AND ie.model LIKE 'claude%' AND ie.ai_released_by IS NULL ${where}
           ORDER BY ie.received_at DESC LIMIT 200`,
         search ? [like, like, like] : [],
       );
@@ -211,7 +212,7 @@ const aiAdminAPIs = (app) => {
            FROM ai_model_comparisons WHERE engine = 'local'`,
       );
       const local = await serverInfo().then((s) => ({ online: true, ...s })).catch(() => ({ online: false }));
-      return { emails: rows, local_scores: scores, local: { ...local, busy: localBusy } };
+      return { emails: rows, local_scores: scores, local: { ...local, busy: localBusy }, claude_enabled: !isLocalAi() };
     }),
   );
 
@@ -252,6 +253,7 @@ const aiAdminAPIs = (app) => {
     admin((req, me) => {
       const engine = req.body?.engine;
       if (!["claude", "local"].includes(engine)) throw fail(400, "engine must be claude or local");
+      if (engine === "claude" && isLocalAi()) throw fail(409, "Claude is switched off: Lab Bee uses only the local AI");
       return startRun(idOf(req.params.emailId), engine, me.user.id);
     }),
   );

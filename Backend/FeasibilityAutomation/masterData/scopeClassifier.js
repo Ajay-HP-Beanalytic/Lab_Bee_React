@@ -1,4 +1,4 @@
-//Suggests test types for NABL scope lines with Claude. Suggestions are saved with
+//Suggests test types for NABL scope lines with the AI (intake/claudeClient.js). Suggestions are saved with
 //test_types_status = 'ai' for staff to check; lines staff have reviewed are never
 //changed.
 //

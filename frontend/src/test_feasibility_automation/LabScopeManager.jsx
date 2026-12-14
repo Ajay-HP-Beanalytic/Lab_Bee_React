@@ -822,7 +822,7 @@ export default function LabScopeManager() {
         <DialogContent>
           <Typography variant="body2" gutterBottom>
             The test name, standard and product group of the {counts.none} active line(s) without test types
-            are sent to Claude (Anthropic), which picks matching codes from the Test Types list.
+            are read by the AI, which picks matching codes from the Test Types list.
           </Typography>
           <Typography variant="body2" color="text.secondary">
             It takes a few minutes. Suggestions are marked as "AI suggested" until someone reviews them; reviewed
