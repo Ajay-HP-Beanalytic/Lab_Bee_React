@@ -85,7 +85,7 @@ export const createHeader = (isNABL, beaLogoBase64, testCode = "", testReportNum
   const nablMarker = isNABL ? [new TextRun({ text: "LBNABLMARK", color: "FFFFFF", size: 2, font: "Calibri" })] : [];
 
   const run = (text, color, bold = false) => createTextRun(text, { bold, size: 22, color });
-  // report no. and ULR: label and value in bold capitals
+  // test code, report no. and ULR: label and value in bold
   const reportLines = [headerLine([run(`TEST REPORT NO: ${String(testReportNumber || "").toUpperCase()}`, "FF0000", true)])];
   if (isNABL && ulrNumber) reportLines.push(headerLine([run(`ULR NO: ${String(ulrNumber).toUpperCase()}`, "FF0000", true)]));
 
@@ -100,7 +100,7 @@ export const createHeader = (isNABL, beaLogoBase64, testCode = "", testReportNum
         // invalid Word XML - Word refuses to open the file, though the preview shows it)
         children: [headerCell([headerLine(logo)], left, 3), headerCell([headerLine([run("TEST REPORT", "000000", true)])], middle), headerCell([headerLine(nablMarker)], right, 3)],
       }),
-      new TableRow({ children: [headerCell([headerLine([run(`TEST CODE: ${testCode}`, "0070C0")])], middle)] }),
+      new TableRow({ children: [headerCell([headerLine([run(`TEST CODE: ${testCode}`, "0070C0", true)])], middle)] }),
       new TableRow({ children: [headerCell(reportLines, middle)] }),
     ],
   });

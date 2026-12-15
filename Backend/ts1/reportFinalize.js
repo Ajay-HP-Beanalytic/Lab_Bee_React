@@ -15,14 +15,23 @@ const { PNG } = require("pngjs");
 
 const MARKERS = {
   nabl: "LBNABLMARK",
+  // the date of the amendment being issued, in the amendment table of an amended draft
+  amendDate: "LBAMDATE",
   sig: (slot) => `LBSIG${slot.toUpperCase()}`,
   name: (slot) => `LBNAME${slot.toUpperCase()}`,
   designation: (slot) => `LBDESG${slot.toUpperCase()}`,
 };
 const DRAFT_LINE = "DRAFT REPORT - FOR CUSTOMER REVIEW ONLY";
 const HEADINGS = { prepared: "Prepared By", reviewed: "Reviewed By", authorized: "Authorized Signature" };
-// older drafts have "Prepared By," and "Authorized Signature,"
-const isHeading = (text, slot) => text.trim().replace(/,$/, "").trim() === HEADINGS[slot];
+// The headings as the team's own Word layouts write them: any case, "Prepared By:" or
+// "Prepared By," (older drafts), "Authorised Signature" / "Authorized Signatory"
+const HEADING_RE = {
+  prepared: /^prepared\s*by$/i,
+  reviewed: /^(reviewed|checked|verified)\s*by$/i,
+  authorized: /^authori[sz]ed\s*(signature|signatory|by)$/i,
+};
+const clean = (text) => text.replace(/\s+/g, " ").trim().replace(/[,:.]$/, "").trim();
+const isHeading = (text, slot) => HEADING_RE[slot].test(clean(text));
 // the NABL + ILAC mark fits the narrow right column of the header (HeaderAndFooter.jsx)
 const NABL_MARK_BOX = { w: 130, h: 66 };
 const SLOTS = ["prepared", "reviewed", "authorized"];
@@ -31,10 +40,32 @@ const decode = (s) =>
   String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 const encode = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-const PARA = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>|<w:p(?:\s[^>]*)?\/>/g;
+// A paragraph with no paragraph inside it: a text box's paragraphs are found by themselves (the
+// paragraph holding the text box is never taken as one piece, which would cut it in two)
+const PARA = /<w:p(?:\s[^>]*)?>(?:(?!<w:p[\s>])[\s\S])*?<\/w:p>|<w:p(?:\s[^>]*)?\/>/g;
 const RUN = /<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g;
 const textOf = (xml) => decode((xml.match(/<w:t(?:\s[^>]*)?>[^<]*<\/w:t>/g) || []).map((t) => t.replace(/<[^>]+>/g, "")).join(""));
 const pPrOf = (p) => (p.match(/<w:pPr>[\s\S]*?<\/w:pPr>/) || [""])[0];
+// A paragraph's text in the pieces between its tabs (Word writes a tab as <w:tab/>)
+const piecesOf = (p) => {
+  const pieces = [""];
+  for (const r of p.match(RUN) || []) {
+    for (const bit of r.match(/<w:tab\/>|<w:t(?:\s[^>]*)?>[^<]*<\/w:t>/g) || []) {
+      if (bit === "<w:tab/>") pieces.push("");
+      else pieces[pieces.length - 1] += decode(bit.replace(/<[^>]+>/g, ""));
+    }
+  }
+  return pieces;
+};
+// Paragraph settings with 5 pt above and below, the spacing put where Word expects it (Word
+// refuses settings out of their order): before the indent / alignment and what follows them
+const SPACED = '<w:spacing w:before="100" w:after="100"/>';
+const AFTER_SPACING = /<w:(ind|contextualSpacing|mirrorIndents|suppressOverlap|jc|textDirection|textAlignment|textboxTightWrap|outlineLvl|divId|cnfStyle|rPr|sectPr|pPrChange)[\s/>]/;
+const withSpacing = (pPr) => {
+  const base = (pPr || "<w:pPr></w:pPr>").replace(/<w:spacing[^>]*\/>/, "");
+  const at = base.search(AFTER_SPACING);
+  return at >= 0 ? base.slice(0, at) + SPACED + base.slice(at) : base.replace("</w:pPr>", `${SPACED}</w:pPr>`);
+};
 const openTag = (p) => p.match(/^<w:p(?:\s[^>]*)?>/)?.[0] || "<w:p>";
 const rPrOf = (run) => (run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [""])[0];
 
@@ -93,6 +124,213 @@ const fit = (size, maxW, maxH) => {
   return { w: Math.round(size.w * k), h: Math.round(size.h * k) };
 };
 
+// A paragraph with new runs, keeping its paragraph settings
+const withRuns = (p, runs) => `${openTag(p)}${pPrOf(p)}${runs}</w:p>`;
+// The paragraph's text replaced, in the look of its first visible run
+const withText = (p, text, skip) => {
+  const runs = (p.match(RUN) || []).filter((r) => /<w:t[\s>]/.test(r) && !(skip && textOf(r).includes(skip)));
+  const rPr = runs.length ? rPrOf(runs[0]) : "";
+  return withRuns(p, `<w:r>${rPr}<w:t xml:space="preserve">${encode(text)}</w:t></w:r>`);
+};
+const markerRun = (word) =>
+  `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:color w:val="FFFFFF"/><w:sz w:val="2"/></w:rPr><w:t>${word}</w:t></w:r>`;
+// copied rows / paragraphs must not repeat Word's ids
+const noIds = (xml) => xml.replace(/\s(w14:paraId|w14:textId)="[^"]*"/g, "");
+
+// The amendment block ("This report is Amendment to ..." and the table of amendments), for a
+// Word file that doesn't have it: Calibri 10 pt, thin borders. It goes under the signatures.
+const AMEND_COLS = [
+  ["SL No.", 900],
+  ["Amendment Date", 2100],
+  ["Reason for Amendment", 5186],
+  ["Page No.", 1600],
+];
+const AMENDS_RE = /This report is Amendment to/i;
+const amendsText = (a) => `This report is Amendment to the Test Report No: ${a.originalNumber}`;
+const amendRowTexts = (r) => [String(r.sl), r.dateText || "", r.reason || "", r.pages || "-"];
+const amendCell = (text, w, bold = false, lead = "") =>
+  `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr><w:spacing w:before="40" w:after="40"/><w:jc w:val="center"/></w:pPr>` +
+  `${lead}<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>${bold ? "<w:b/>" : ""}<w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">${encode(text)}</w:t></w:r></w:p></w:tc>`;
+function amendmentXml(a, width, withMarker) {
+  const k = width / AMEND_COLS.reduce((s, [, w]) => s + w, 0);
+  const widths = AMEND_COLS.map(([, w]) => Math.round(w * k));
+  const border = (side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`;
+  const row = (cells, bold, current) =>
+    `<w:tr><w:trPr><w:cantSplit/></w:trPr>${cells
+      .map((c, i) => amendCell(c, widths[i], bold, current && withMarker && i === 1 ? markerRun(MARKERS.amendDate) : ""))
+      .join("")}</w:tr>`;
+  return (
+    `<w:p><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="80"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:b/><w:sz w:val="22"/></w:rPr>` +
+    `<w:t xml:space="preserve">${encode(amendsText(a))}</w:t></w:r></w:p>` +
+    `<w:tbl><w:tblPr><w:tblW w:w="${width}" w:type="dxa"/><w:tblBorders>${["top", "left", "bottom", "right", "insideH", "insideV"].map(border).join("")}</w:tblBorders>` +
+    `<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join("")}</w:tblGrid>` +
+    row(AMEND_COLS.map(([h]) => h), true) +
+    a.rows.map((r) => row(amendRowTexts(r), false, r.current)).join("") +
+    // a little room under the table (and a table cell must end with a paragraph)
+    '</w:tbl><w:p><w:pPr><w:spacing w:before="0" w:after="200"/></w:pPr></w:p>'
+  );
+}
+
+const TBL_TAG = /<w:tbl>|<w:tbl\s[^>]*>|<\/w:tbl>/g;
+// The outermost table around a place in the XML: { start, end } (end after </w:tbl>), or null
+function tableAround(xml, at) {
+  const open = [];
+  TBL_TAG.lastIndex = 0;
+  let m;
+  while ((m = TBL_TAG.exec(xml)) && m.index < at) {
+    if (m[0] === "</w:tbl>") open.pop();
+    else open.push(m.index);
+  }
+  if (!open.length) return null;
+  let depth = open.length;
+  TBL_TAG.lastIndex = at;
+  while ((m = TBL_TAG.exec(xml))) {
+    depth += m[0] === "</w:tbl>" ? -1 : 1;
+    if (!depth) return { start: open[0], end: m.index + m[0].length };
+  }
+  return null;
+}
+const gridOf = (tbl) => {
+  const grid = (tbl.match(/<w:tblGrid>[\s\S]*?<\/w:tblGrid>/) || [""])[0];
+  return (grid.match(/<w:gridCol\b[^>]*>/g) || []).map((g) => parseInt((g.match(/w:w="(\d+)"/) || [])[1]) || 0);
+};
+
+// The table of amendments already in the file (a draft made in Lab Bee, or an earlier amended
+// final): its rows made again from Lab Bee's list, in the look of its own rows. false when the
+// table isn't one of four columns.
+function refreshAmendTable(doc, amendsP, a, withMarker) {
+  const fresh = withText(amendsP, amendsText(a));
+  doc.replace(amendsP, fresh);
+  const after = doc.xml.indexOf(fresh) + fresh.length;
+  const rest = doc.xml.slice(after);
+  const m = rest.match(/<w:tbl[\s>]/);
+  if (!m) return false;
+  const start = after + m.index;
+  const end = doc.xml.indexOf("</w:tbl>", start) + "</w:tbl>".length;
+  const tbl = doc.xml.slice(start, end);
+  if (/<w:tbl[\s>]/.test(tbl.slice(4)) || !/Amendment\s*Date/i.test(textOf(tbl)) || gridOf(tbl).length !== 4) return false;
+  const rows = tbl.match(/<w:tr[\s>][\s\S]*?<\/w:tr>/g) || [];
+  if (!rows.length) return false;
+  const head = rows[0];
+  const pattern = rows[1] || head;
+  const cells = pattern.match(/<w:tc[\s>][\s\S]*?<\/w:tc>/g) || [];
+  if (cells.length !== 4) return false;
+  const rowOf = (r) => {
+    const texts = amendRowTexts(r);
+    const out = cells.map((c, i) => {
+      const p = (c.match(PARA) || [])[0];
+      if (!p) return c;
+      const run = (p.match(RUN) || []).find((x) => /<w:t[\s>]/.test(x) && !/LBAMDATE/.test(textOf(x)));
+      const rPr = rPrOf(run || "").replace(/<w:b\/>|<w:b w:val="[^"]*"\/>|<w:bCs\/>|<w:bCs w:val="[^"]*"\/>/g, "");
+      const lead = r.current && withMarker && i === 1 ? markerRun(MARKERS.amendDate) : "";
+      const newP = withRuns(p, `${lead}<w:r>${rPr}<w:t xml:space="preserve">${encode(texts[i])}</w:t></w:r>`);
+      return c.slice(0, c.indexOf(p)) + newP + "</w:tc>";
+    });
+    const open = pattern.match(/^<w:tr(?:\s[^>]*)?>/)[0];
+    const trPr = (pattern.match(/<w:trPr>[\s\S]*?<\/w:trPr>/) || [""])[0];
+    return noIds(`${open}${trPr}${out.join("")}</w:tr>`);
+  };
+  const headEnd = tbl.indexOf(head) + head.length;
+  doc.xml = doc.xml.slice(0, start) + tbl.slice(0, headEnd) + a.rows.map(rowOf).join("") + "</w:tbl>" + doc.xml.slice(end);
+  return true;
+}
+
+// Where the amendment block goes: under the signatures (the authorized signatory's designation,
+// name or signature; else the signature headings). exact: found by Lab Bee's marker words.
+function signatureSpot(doc) {
+  const ps = doc.paragraphs();
+  const last = (test) => ps.filter((p) => test(textOf(p), p)).pop() || null;
+  const marked =
+    last((t) => t.includes(MARKERS.designation("authorized"))) ||
+    last((t) => t.includes(MARKERS.name("authorized"))) ||
+    last((t) => t.includes(MARKERS.sig("authorized")));
+  if (marked) return { p: marked, exact: true };
+  const heading =
+    last((t) => isHeading(t, "authorized")) ||
+    last((t, p) => piecesOf(p).some((x) => SLOTS.some((slot) => HEADING_RE[slot].test(clean(x)))));
+  return heading ? { p: heading, exact: false } : null;
+}
+
+// The block put under the signatures. In the signature table when it floats at the foot of page 1
+// (Lab Bee's layout): a new row across it; under any other table: after it; else after the paragraph.
+// "ok", "check" (put under a heading) or null (no place found)
+function insertAmendBlock(doc, a, withMarker) {
+  const spot = signatureSpot(doc);
+  if (!spot) return null;
+  const at = doc.xml.indexOf(spot.p);
+  const t = tableAround(doc.xml, at);
+  if (!t) {
+    const end = at + spot.p.length;
+    doc.xml = doc.xml.slice(0, end) + amendmentXml(a, 9786, withMarker) + doc.xml.slice(end);
+    // under a heading: the names may still come below it
+    return spot.exact ? "ok" : "check";
+  }
+  const tbl = doc.xml.slice(t.start, t.end);
+  const tblPr = (tbl.match(/<w:tblPr>[\s\S]*?<\/w:tblPr>/) || [""])[0];
+  const grid = gridOf(tbl);
+  const width = grid.reduce((s, w) => s + w, 0) || 9786;
+  if (/<w:tblpPr\b/.test(tblPr)) {
+    const span = grid.length > 1 ? `<w:gridSpan w:val="${grid.length}"/>` : "";
+    const none = ["top", "left", "bottom", "right"].map((s) => `<w:${s} w:val="nil"/>`).join("");
+    const row =
+      `<w:tr><w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${span}<w:tcBorders>${none}</w:tcBorders></w:tcPr>` +
+      `${amendmentXml(a, Math.max(width - 230, 4000), withMarker)}</w:tc></w:tr>`;
+    const close = t.end - "</w:tbl>".length;
+    doc.xml = doc.xml.slice(0, close) + row + doc.xml.slice(close);
+  } else {
+    doc.xml = doc.xml.slice(0, t.end) + amendmentXml(a, Math.min(width, 9786), withMarker) + doc.xml.slice(t.end);
+  }
+  return "ok";
+}
+
+/**
+ * Page 1 and the header of an amended report: the original issue date (no other date line), the
+ * amendment's number in the header and the table of amendments under the signatures.
+ * withMarker: a draft - this amendment's date carries the marker the final fills in.
+ */
+function applyAmendment(parts, a, { withMarker }) {
+  const warnings = [];
+  const doc = parts.find((p) => p.name === "word/document.xml");
+  const inDoc = (test) => doc.paragraphs().find((p) => test(textOf(p))) || null;
+
+  // no "Amendment Issue Date" line (the date is in the table)
+  for (const p of doc.paragraphs().filter((x) => /^\s*Amendment\s+(Issue\s+)?Date\s*:/i.test(textOf(x)))) {
+    const at = doc.xml.indexOf(p);
+    const alone = /<\/w:tcPr>\s*$|<w:tc>\s*$/.test(doc.xml.slice(Math.max(0, at - 40), at)) && /^\s*<\/w:tc>/.test(doc.xml.slice(at + p.length));
+    doc.replace(p, alone ? withRuns(p, "") : "");
+  }
+  const origText = `Original Issue Date: ${a.originalIssueDateText}`;
+  const origP = inDoc((t) => /^\s*(Draft|Final|Original)\s+(Report\s+)?(Issue\s+)?Date\s*:/i.test(t));
+  if (origP) doc.replace(origP, withText(origP, origText));
+  else warnings.push(`The issue date line was not found - put in "${origText}" by hand`);
+
+  const amendsP = inDoc((t) => AMENDS_RE.test(t));
+  if (amendsP) {
+    if (!refreshAmendTable(doc, amendsP, a, withMarker)) {
+      const dateSpot = inDoc((t) => t.includes(MARKERS.amendDate));
+      const current = a.rows.find((r) => r.current);
+      if (dateSpot && current) doc.replace(dateSpot, withText(dateSpot, current.dateText, MARKERS.amendDate));
+      warnings.push(`Check the table of amendments on page 1 (this amendment: A${current?.sl}, ${current?.dateText})`);
+    }
+  } else {
+    const put = insertAmendBlock(doc, a, withMarker);
+    if (!put) warnings.push("No place for the table of amendments was found - add it under the signatures by hand");
+    if (put === "check") warnings.push("Check the place of the table of amendments: it should be under the signatures");
+  }
+
+  const numberText = `TEST REPORT NO: ${a.reportNumber}`;
+  let numbered = 0;
+  for (const part of parts.filter((x) => x.name.startsWith("word/header"))) {
+    for (const p of part.paragraphs()) {
+      if (!/^\s*TEST REPORT NO\s*:/i.test(textOf(p))) continue;
+      numbered += 1;
+      if (textOf(p).replace(/\s+/g, " ").trim().toUpperCase() !== numberText.toUpperCase()) part.replace(p, withText(p, numberText));
+    }
+  }
+  if (!numbered) warnings.push(`The report number line was not found in the header - put "${numberText}" by hand`);
+  return warnings;
+}
+
 class Part {
   constructor(zip, name, xml) {
     this.zip = zip;
@@ -120,9 +358,11 @@ class Part {
  * @param {{data: Buffer, ext}} [o.nablMark] - only for NABL reports
  * @param {{formNo, issueNo, issueDate, revNo, revDate}} [o.docControl] - the footer box as it stands today
  * @param {string} [o.ulrNumber] - NABL: the ULR printed in the header (a draft may have gone out without it)
+ * @param {object} [o.amendment] - an amended report: { reportNumber, originalNumber, originalIssueDateText,
+ *   rows: [{ sl, dateText, reason, pages, current }] } (dateText of the current row: the day it is issued)
  * @returns {Promise<{ buffer: Buffer, warnings: string[] }>}
  */
-async function finalizeReport(buffer, { issueDateText, version = 1, signers = [], nablMark = null, docControl = null, ulrNumber = "" }) {
+async function finalizeReport(buffer, { issueDateText, version = 1, signers = [], nablMark = null, docControl = null, ulrNumber = "", amendment = null }) {
   const zip = await JSZip.loadAsync(buffer);
   const names = Object.keys(zip.files).filter((n) => /^word\/(document|header\d*|footer\d*)\.xml$/.test(n));
   const parts = [];
@@ -175,14 +415,6 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
     );
   }
 
-  // A paragraph with new runs, keeping its paragraph settings
-  const withRuns = (p, runs) => `${openTag(p)}${pPrOf(p)}${runs}</w:p>`;
-  // The paragraph's text replaced, in the look of its first visible run
-  const withText = (p, text, skip) => {
-    const runs = (p.match(RUN) || []).filter((r) => /<w:t[\s>]/.test(r) && !(skip && textOf(r).includes(skip)));
-    const rPr = runs.length ? rPrOf(runs[0]) : "";
-    return withRuns(p, `<w:r>${rPr}<w:t xml:space="preserve">${encode(text)}</w:t></w:r>`);
-  };
   const findIn = (test) => {
     for (const part of parts) for (const p of part.paragraphs()) if (test(textOf(p), p)) return { part, p };
     return null;
@@ -225,8 +457,11 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
     }
   }
 
-  // 2. Final issue date (+ revision)
-  const dateP = findIn((t) => /^\s*Draft (Issue )?Date\s*:/i.test(t));
+  // 2. Final issue date (+ revision). An amended report keeps its original issue date and gets
+  // the table of amendments under the signatures (this amendment's date filled in) and its own
+  // number in the header.
+  const dateP = amendment ? null : findIn((t) => /^\s*Draft (Issue )?Date\s*:/i.test(t));
+  if (amendment) warnings.push(...applyAmendment(parts, amendment, { withMarker: false }));
   if (dateP) {
     let next = withText(dateP.p, `Final Issue Date: ${issueDateText}`);
     if (version > 1) {
@@ -234,7 +469,7 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
       next += `<w:p>${pPrOf(dateP.p)}<w:r>${rPr}<w:t xml:space="preserve">${encode(`Revision ${version - 1} - this report replaces the earlier issue`)}</w:t></w:r></w:p>`;
     }
     dateP.part.replace(dateP.p, next);
-  } else if (!findIn((t) => /Final Issue Date\s*:/i.test(t))) {
+  } else if (!amendment && !findIn((t) => /Final Issue Date\s*:/i.test(t))) {
     warnings.push('"Draft Issue Date" was not found - put the final issue date in by hand');
   }
 
@@ -270,6 +505,29 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
   }
 
   // 4. Signatures, names, designations
+  for (const s of signers) {
+    if (SLOTS.includes(s.slot) && !s.image) {
+      warnings.push(`${s.name} has no signature image (Reports > Settings > Signatories): space is left under "${HEADINGS[s.slot]}" to sign by hand`);
+    }
+  }
+  // A Word layout of the team's own (no marker words) may have the three headings on one line,
+  // apart by tabs: the signatures go on a new line under it, each under its heading
+  const placedInRow = new Set();
+  if (!SLOTS.some((slot) => findIn((t) => t.includes(MARKERS.sig(slot))))) {
+    const row = findIn((t, p) => piecesOf(p).filter((x) => SLOTS.some((slot) => HEADING_RE[slot].test(clean(x)))).length > 1);
+    if (row) {
+      const pieces = piecesOf(row.p);
+      let runs = "";
+      for (const [i, piece] of pieces.entries()) {
+        const slot = SLOTS.find((x) => HEADING_RE[x].test(clean(piece)));
+        const s = slot && signers.find((x) => x.slot === slot);
+        if (s?.image) runs += await addImage(row.part, s.image, 130, 50);
+        if (slot) placedInRow.add(slot);
+        if (i < pieces.length - 1) runs += "<w:r><w:tab/></w:r>";
+      }
+      row.part.replace(row.p, `${row.p}<w:p>${withSpacing(pPrOf(row.p))}${runs}</w:p>`);
+    }
+  }
   for (const slot of SLOTS) {
     const s = signers.find((x) => x.slot === slot);
     if (!s) continue;
@@ -277,14 +535,14 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
     if (sigSpot) {
       // keep the space for a hand signature when there is no image
       const runs = s.image ? await addImage(sigSpot.part, s.image, 130, 50) : "";
-      const pPr = s.image ? pPrOf(sigSpot.p).replace(/<w:spacing[^>]*\/>/, '<w:spacing w:before="100" w:after="100"/>') : pPrOf(sigSpot.p);
+      const pPr = s.image ? withSpacing(pPrOf(sigSpot.p)) : pPrOf(sigSpot.p);
       sigSpot.part.replace(sigSpot.p, `${openTag(sigSpot.p)}${pPr}${runs}</w:p>`);
-    } else if (s.image) {
+    } else if (s.image && !placedInRow.has(slot)) {
       const heading = findIn((t) => isHeading(t, slot));
       if (heading) {
         const jc = (pPrOf(heading.p).match(/<w:jc [^>]*\/>/) || [""])[0];
         const img = await addImage(heading.part, s.image, 130, 50);
-        heading.part.replace(heading.p, `${heading.p}<w:p><w:pPr>${jc}<w:spacing w:before="100" w:after="100"/></w:pPr>${img}</w:p>`);
+        heading.part.replace(heading.p, `${heading.p}<w:p><w:pPr>${SPACED}${jc}</w:pPr>${img}</w:p>`);
       } else {
         warnings.push(`"${HEADINGS[slot]}" was not found - add ${s.name}'s signature by hand`);
       }
@@ -299,8 +557,8 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
   // Any marker left (e.g. a slot nobody signs): remove the word, keep the paragraph
   for (const part of parts) {
     for (const p of part.paragraphs()) {
-      if (!/LB(NABLMARK|SIG|NAME|DESG)[A-Z]*/.test(textOf(p))) continue;
-      const runs = (p.match(RUN) || []).filter((r) => !/LB(NABLMARK|SIG|NAME|DESG)[A-Z]*/.test(textOf(r))).join("");
+      if (!/LB(NABLMARK|SIG|NAME|DESG|AMDATE)[A-Z]*/.test(textOf(p))) continue;
+      const runs = (p.match(RUN) || []).filter((r) => !/LB(NABLMARK|SIG|NAME|DESG|AMDATE)[A-Z]*/.test(textOf(r))).join("");
       part.replace(p, withRuns(p, runs));
     }
   }
@@ -319,4 +577,23 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
   return { buffer: out, warnings };
 }
 
-module.exports = { finalizeReport, MARKERS, imageSize };
+/**
+ * An amended draft from a Word file of the report (its last draft, or a Word uploaded while it is
+ * being amended): the original issue date, the amendment's number in the header and the table of
+ * amendments under the signatures, this amendment's date marked for the final to fill in.
+ * @param {Buffer} buffer - the .docx
+ * @param {object} amendment - as for finalizeReport
+ * @returns {Promise<{ buffer: Buffer, warnings: string[] }>}
+ */
+async function amendDraft(buffer, amendment) {
+  const zip = await JSZip.loadAsync(buffer);
+  const names = Object.keys(zip.files).filter((n) => /^word\/(document|header\d*|footer\d*)\.xml$/.test(n));
+  const parts = [];
+  for (const n of names) parts.push(new Part(zip, n, await zip.file(n).async("string")));
+  if (!parts.some((p) => p.name === "word/document.xml")) throw new Error("This is not a Word report");
+  const warnings = applyAmendment(parts, amendment, { withMarker: true });
+  for (const part of parts) zip.file(part.name, part.xml);
+  return { buffer: await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }), warnings };
+}
+
+module.exports = { finalizeReport, amendDraft, MARKERS, imageSize };

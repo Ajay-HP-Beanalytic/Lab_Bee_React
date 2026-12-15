@@ -35,8 +35,12 @@ import { toast } from "react-toastify";
 import { serverBaseAddress } from "../../Pages/APIPage";
 import DocumentPreviewModal from "../../components/DocumentPreviewModal";
 import FinalReleaseBox from "./FinalReleaseBox";
+import { AmendmentBox, AmendmentList, StartAmendment } from "./Amendments";
 import {
   ACTIONS_FOR,
+  AFTER_CUSTOMER_ACTIONS,
+  AMEND_ACTIONS_FOR,
+  AMEND_STAGE_HELP,
   FINAL_FROM,
   NOTE_LABEL,
   STAGE_COLORS,
@@ -75,6 +79,9 @@ const ACTION_TEXT = {
   reissued: "Final re-issued",
   final_sent: "Final sent to the customer",
   withdraw: "Final withdrawn",
+  amend_started: "Amendment started",
+  amend_cancelled: "Amendment cancelled",
+  amended: "Amended report issued",
 };
 
 const SLOTS = [
@@ -166,13 +173,15 @@ function MakeFinal({ report, disabled, reason, onDone }) {
   const [fileId, setFileId] = useState(latestDraft?.id || "");
   const [signers, setSigners] = useState({});
   const [issueDate, setIssueDate] = useState(dayjs().format("YYYY-MM-DD"));
+  // an amendment keeps the ULR (and type) of the report it amends
+  const amending = report.amending || null;
   // NABL: the draft may have gone out without its ULR; the final must have it
-  const isNabl = report.reportType === "NABL";
-  const [ulrNumber, setUlrNumber] = useState(report.ulrNumber || "");
+  const isNabl = (amending?.reportType || report.reportType) === "NABL";
+  const [ulrNumber, setUlrNumber] = useState(amending?.ulrNumber || report.ulrNumber || "");
   const [ulrMissing, setUlrMissing] = useState(false);
   useEffect(() => {
-    if (report.ulrNumber) setUlrNumber(report.ulrNumber);
-  }, [report.ulrNumber]);
+    if (amending?.ulrNumber || report.ulrNumber) setUlrNumber(amending?.ulrNumber || report.ulrNumber);
+  }, [report.ulrNumber, amending?.ulrNumber]);
   const [busy, setBusy] = useState(false);
   const [warnings, setWarnings] = useState([]);
 
@@ -205,7 +214,7 @@ function MakeFinal({ report, disabled, reason, onDone }) {
       toast.warning("Enter the ULR number: a final NABL report needs it");
       return;
     }
-    if (report.stage === "final_issued" && !reason.trim()) {
+    if (report.stage === "final_issued" && !amending && !reason.trim()) {
       toast.warning("Give the reason for re-issuing (below)");
       return;
     }
@@ -253,7 +262,7 @@ function MakeFinal({ report, disabled, reason, onDone }) {
             fullWidth
             size="small"
             type="date"
-            label="Final issue date"
+            label={amending ? "Amendment issue date" : "Final issue date"}
             InputLabelProps={{ shrink: true }}
             value={issueDate}
             onChange={(e) => setIssueDate(e.target.value)}
@@ -267,12 +276,19 @@ function MakeFinal({ report, disabled, reason, onDone }) {
               required
               label="ULR number"
               value={ulrNumber}
+              disabled={!!amending}
               onChange={(e) => {
                 setUlrNumber(e.target.value);
                 setUlrMissing(false);
               }}
               error={ulrMissing}
-              helperText={ulrMissing ? "Needed for the final NABL report" : "Printed in the header of the final report"}
+              helperText={
+                amending
+                  ? "An amendment keeps the ULR of the report it amends"
+                  : ulrMissing
+                    ? "Needed for the final NABL report"
+                    : "Printed in the header of the final report"
+              }
             />
           </Grid>
         )}
@@ -305,12 +321,22 @@ function MakeFinal({ report, disabled, reason, onDone }) {
           No signatories are set up. Add them in Reports &gt; Settings.
         </Alert>
       )}
+      {(() => {
+        const unsigned = SLOTS.map(([slot]) => people.find((x) => x.id === signers[slot])).filter((p) => p && !p.hasSignature);
+        return unsigned.length ? (
+          <Alert severity="warning" sx={{ mb: 1 }}>
+            No signature image for {[...new Set(unsigned.map((p) => p.name))].join(", ")}: the final will have an empty space to sign by hand. Add the
+            signature in Reports &gt; Settings &gt; Signatories first.
+          </Alert>
+        ) : null;
+      })()}
       <Button size="small" variant="contained" color="success" disabled={disabled || busy || !people.length} onClick={make}>
-        {busy ? "Making..." : report.stage === "final_issued" ? "Make a new final Word" : "Make the final Word"}
+        {busy ? "Making..." : amending ? "Make the amended final Word" : report.stage === "final_issued" ? "Make a new final Word" : "Make the final Word"}
       </Button>
       <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
-        Takes the Word version as it is (photos, graphs and changes stay), removes the DRAFT watermark, puts in the final issue
-        date, the signatures{isNabl ? ", the ULR number and the NABL mark" : ""}.
+        {amending
+          ? `Takes the Word version as it is, removes the DRAFT watermark, keeps the original issue date (${fmt(amending.originalIssueDate) || "-"}), puts this date in the table of amendments under the signatures, the number ${amending.reportNumber} in the header and the signatures${isNabl ? ", the same ULR and the NABL mark" : ""}.`
+          : `Takes the Word version as it is (photos, graphs and changes stay), removes the DRAFT watermark, puts in the final issue date, the signatures${isNabl ? ", the ULR number and the NABL mark" : ""}.`}
       </Typography>
       {warnings.length > 0 && (
         <Alert severity="warning" sx={{ mt: 1 }}>
@@ -351,11 +377,23 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
   const isNew = report.stage === "to_prepare";
   // Administration may do every step, also out of the usual order (kept in the history as an override)
   const isAdmin = !!me?.isAdmin;
-  const stageActions = (ACTIONS_FOR[report.stage] || []).filter(([, , reviewerOnly]) => !reviewerOnly || me?.isReviewer);
+  // an issued report being amended: no review, the amended draft goes straight to the customer
+  const amending = report.amending || null;
+  const stageActions = ((amending && AMEND_ACTIONS_FOR[report.stage]) || ACTIONS_FOR[report.stage] || []).filter(
+    ([, , reviewerOnly]) => !reviewerOnly || me?.isReviewer
+  );
+  // a version corrected after the customer asked for changes: skip the review / customer approved
+  const afterCustomer = !isNew && !!report.draftSentAt;
+  const afterCustomerActions =
+    afterCustomer && (me?.inReportsTeam || me?.isReviewer)
+      ? (AFTER_CUSTOMER_ACTIONS[report.stage] || [])
+          .filter(([key]) => !stageActions.some(([k]) => k === key))
+          .filter(([key]) => !amending || key === "customer_accepted")
+      : [];
   const adminExtra = isAdmin && !isNew
-    ? ADMIN_ACTIONS.filter(([key]) => !stageActions.some(([k]) => k === key))
+    ? ADMIN_ACTIONS.filter(([key]) => ![...stageActions, ...afterCustomerActions].some(([k]) => k === key))
     : [];
-  const actions = [...stageActions, ...adminExtra];
+  const actions = [...stageActions, ...afterCustomerActions, ...adminExtra];
   const valid = report.issues.find((i) => i.status === "valid");
   const drafts = report.files.filter((f) => f.kind === "draft");
   const finalWords = report.files.filter((f) => f.kind === "final_word");
@@ -449,6 +487,7 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
       testName: isNew ? report.testName : undefined,
     });
     toast.success(`Word version ${r.version} saved`);
+    if (r.amendWarnings?.length) toast.warning(`Amendment: ${r.amendWarnings.join(" · ")}`, { autoClose: 12000 });
     onChanged?.();
   };
 
@@ -522,7 +561,7 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
           </>
         }
         secondary={[
-          f.source === "generated" ? "Made in Lab Bee" : "Uploaded",
+          { generated: "Made in Lab Bee", amended: "Amended draft made by Lab Bee" }[f.source] || "Uploaded",
           `${f.uploadedBy || "-"}, ${fmt(f.uploadedAt, true)}`,
           sizeText(f.size),
           f.note,
@@ -542,10 +581,51 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
         {report.waitsOn && <Chip variant="outlined" size="small" label={`Waiting on: ${WAITS_TEXT[report.waitsOn]}`} />}
         {report.dueAt && <Chip size="small" color={report.overdue ? "error" : "default"} label={dueText(report)} />}
         {report.onHold && <Chip size="small" color="warning" label="Hold report" />}
+        {amending && <Chip size="small" color="warning" label={`Amendment A${amending.no}`} />}
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        {STAGE_HELP[report.stage]}
+        {(amending && AMEND_STAGE_HELP[report.stage]) || STAGE_HELP[report.stage]}
+        {afterCustomerActions.length > 0 &&
+          (amending
+            ? " If the customer approved the changes, record it to go to the final."
+            : " This version corrects the draft the customer saw: the review can be skipped, or record that the customer approved the changes.")}
       </Typography>
+      {amending && <AmendmentBox report={report} me={me} onChanged={onChanged} />}
+      {/* The amended report is edited here: in the report builder, or in Word (download, edit, upload) */}
+      {amending && (
+        <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderColor: "warning.main" }}>
+          <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+            Edit the amended report
+          </Typography>
+          <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1 }}>
+            Either way, page 1 gets the amendment number, the original issue date and the table of amendments under the
+            signatures. Every version is kept.
+          </Typography>
+          <Stack direction="row" spacing={1} sx={{ mb: 1, flexWrap: "wrap", rowGap: 1 }}>
+            {onGenerateDraft && (
+              <Button size="small" variant="contained" onClick={() => onGenerateDraft(report)}>
+                Edit in the report builder
+              </Button>
+            )}
+            {drafts[0] && (
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<DownloadIcon />}
+                onClick={() => downloadReportFile(drafts[0]).catch((e) => toast.error(errorText(e)))}
+              >
+                Download the Word to edit (v{drafts[0].version})
+              </Button>
+            )}
+          </Stack>
+          <UploadBox
+            accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            button="Upload the corrected Word"
+            hint="After correcting the report in Word, upload it here."
+            onUpload={uploadDraft}
+          />
+        </Paper>
+      )}
       {(showIssued || newestFile) && (
         <Button
           size="small"
@@ -631,6 +711,12 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
             </Button>
           ))}
         </Stack>
+      )}
+      {/* An issued report the customer (or the lab) wants changed: amend it (149-A1/...) */}
+      {report.stage === "final_issued" && !amending && me?.inReportsTeam && report.issues.some((i) => i.status === "valid") && (
+        <Box sx={{ mb: 1.5 }}>
+          <StartAmendment report={report} onDone={onChanged} onEditInBuilder={onGenerateDraft} />
+        </Box>
       )}
       {pending && (
         <Box sx={{ p: 1.5, mb: 2, border: 1, borderColor: "divider", borderRadius: 1, bgcolor: "grey.50" }}>
@@ -812,6 +898,7 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
                       <>
                         Issue {i.version} · {i.reportNumber}
                         {i.ulrNumber ? ` · ULR ${i.ulrNumber}` : ""}{" "}
+                        {i.amendmentNo && <Chip size="small" color="warning" variant="outlined" sx={{ ml: 1 }} label={`Amendment A${i.amendmentNo}`} />}
                         <Chip
                           size="small"
                           sx={{ ml: 1 }}
@@ -834,6 +921,7 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
               ))}
             </List>
           )}
+          {!amending && <AmendmentList amendments={(report.amendments || []).filter((a) => a.status === "issued")} />}
         </>
       )}
 
@@ -851,7 +939,7 @@ export default function ReportPanel({ report, me, release, jcNumber, onChanged, 
           {drafts.map((f, i) => fileRow(f, i === 0))}
         </List>
       )}
-      {report.stage !== "final_issued" && (
+      {report.stage !== "final_issued" && !amending && (
         <Stack spacing={1} sx={{ mt: 1 }}>
           {onGenerateDraft && (
             <Box>

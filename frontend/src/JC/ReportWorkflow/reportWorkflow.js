@@ -34,7 +34,7 @@ export const STAGE_TEXT = {
 
 export const STAGE_HELP = {
   to_prepare: "Test finished - generate the report in the job card, or upload its Word file.",
-  prepared: "Draft ready. Check the latest Word version and send it for review (or the reviewer can skip the review).",
+  prepared: "Draft ready. Check the latest Word version and send it for review, or skip the review (give the reason).",
   in_review: "Waiting for the Quality team / Lab Manager to review the latest Word version.",
   returned: "The reviewer asked for changes. Upload the corrected Word version, then send it for review again.",
   reviewed: "Reviewed. Send the draft to the customer.",
@@ -51,16 +51,16 @@ export const WAITS_TEXT = { team: "Reports team", reviewers: "Quality / Lab Mana
 export const ACTIONS_FOR = {
   prepared: [
     ["send_review", "Send for review", false, "optional"],
-    ["skip_review", "Skip the review", true, "required"],
+    ["skip_review", "Skip the review", false, "required"],
   ],
   returned: [
     ["send_review", "Send for review again", false, "optional"],
-    ["skip_review", "Skip the review", true, "required"],
+    ["skip_review", "Skip the review", false, "required"],
   ],
   in_review: [
     ["approve", "Approve", true, "optional"],
     ["return", "Return with comments", true, "required"],
-    ["skip_review", "Skip the review", true, "required"],
+    ["skip_review", "Skip the review", false, "required"],
   ],
   reviewed: [["draft_sent", "Draft sent to the customer", false, "optional"]],
   draft_sent: [
@@ -74,6 +74,59 @@ export const ACTIONS_FOR = {
     ["withdraw", "Withdraw the final report", true, "required"],
   ],
 };
+
+// Once the draft has been with the customer, a corrected version can go straight to "Customer
+// accepted" when the customer approved the changes (anyone may skip the review, at any time).
+// Shown to the reports team and the reviewers.
+export const AFTER_CUSTOMER_ACTIONS = {
+  prepared: [["customer_accepted", "Customer approved the changes - wants the final", false, "optional"]],
+  returned: [["customer_accepted", "Customer approved the changes - wants the final", false, "optional"]],
+  in_review: [["customer_accepted", "Customer approved the changes - wants the final", false, "optional"]],
+  reviewed: [["customer_accepted", "Customer approved the changes - wants the final", false, "optional"]],
+};
+
+// An amendment of an issued report needs no review: from "Prepared" the amended draft goes
+// straight to the customer (the other stages are as usual)
+export const AMEND_ACTIONS_FOR = {
+  prepared: [["draft_sent", "Amended draft sent to the customer", false, "optional"]],
+  returned: [["draft_sent", "Amended draft sent to the customer", false, "optional"]],
+};
+
+export const AMEND_STAGE_HELP = {
+  prepared:
+    "Correct the report in the report builder, or in Word (download, edit, upload), then send the amended draft to the customer. No review is needed.",
+  returned: "Upload the corrected Word version, then send the amended draft to the customer.",
+  draft_sent: "The amended draft is with the customer. Record their answer.",
+  changes_requested: "The customer asked for more changes. Upload the corrected Word version.",
+  accepted:
+    "The customer approved the amended draft. Make the amended final from the Word version, check it, save it as PDF and upload the PDF: it replaces the earlier issue on the same customer link.",
+};
+
+export const ASKED_BY_TEXT = { customer: "Customer", lab: "Laboratory" };
+
+/** 149/2611/HT/MISTRAL and 1 -> 149-A1/2611/HT/MISTRAL (as the server makes it) */
+export const amendedNumber = (original, n) => {
+  const base = String(original || "")
+    .trim()
+    .replace(/-A\d+(?=\/|$)/i, "");
+  const at = base.indexOf("/");
+  return at > 0 ? `${base.slice(0, at)}-A${n}${base.slice(at)}` : `${base}-A${n}`;
+};
+
+const changed = (r) => {
+  reportsChanged();
+  return r.data;
+};
+/** Start an amendment: { reason, pages, askedBy } (+ originalNumber, originalIssueDate, reportType, ulrNumber, amendNo for a report issued before Lab Bee) */
+export const startAmendment = (testDetailId, body) =>
+  axios.post(`${serverBaseAddress}/api/ts1/reports/${testDetailId}/amend`, body).then(changed);
+export const updateAmendment = (testDetailId, body) =>
+  axios.put(`${serverBaseAddress}/api/ts1/reports/${testDetailId}/amend`, body).then(changed);
+export const cancelAmendment = (testDetailId, reason) =>
+  axios.post(`${serverBaseAddress}/api/ts1/reports/${testDetailId}/amend/cancel`, { reason }).then(changed);
+/** A job card's tests and their reports, to pick the one to amend */
+export const loadAmendOptions = (jcNumber) =>
+  axios.get(`${serverBaseAddress}/api/ts1/reports/amend-options`, { params: { jcNumber } }).then((r) => r.data);
 
 export const NOTE_LABEL = {
   send_review: "Note for the reviewer (optional)",

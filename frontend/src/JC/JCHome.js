@@ -21,7 +21,7 @@ import axios from "axios";
 import { getCurrentMonthYear } from "../functions/UtilityFunctions";
 import { DataGrid } from "@mui/x-data-grid";
 import DateRangeFilter from "../common/DateRangeFilter";
-import JobcardSearch from "../components/JobcardSearch";
+import JobcardSearch, { searchPeriod } from "../components/JobcardSearch";
 import dayjs from "dayjs";
 import EmptyCard from "../common/EmptyCard";
 import Loader from "../common/Loader";
@@ -37,7 +37,12 @@ import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
 import { toast } from "react-toastify";
 import RichTextView from "../components/RichTextView";
 
-const STATUS_COLORS = { "Open": "warning", "Running": "info", "Test Completed": "secondary", "Closed": "success" };
+const STATUS_COLORS = {
+  "Open": "warning",
+  "Running": "info",
+  "Test Completed": "secondary",
+  "Closed": "success",
+};
 
 export default function JCHome() {
   const location = useLocation();
@@ -68,7 +73,6 @@ export default function JCHome() {
   const [availableYears, setAvailableYears] = useState([]);
   const [availableMonths, setAvailableMonths] = useState([]);
 
-  // eslint-disable-next-line no-unused-vars
   const [selectedJCDateRange, setSelectedJCDateRange] = useState(null);
 
   // Search of all job cards (any month): null = not searching, the month view is shown
@@ -125,7 +129,8 @@ export default function JCHome() {
 
   const { loggedInUserDepartment, access } = useContext(UserContext);
   const canSeeDashboard = !!access?.isAdmin; // the JC Dashboard is for Administration only
-  const canSeeAllocation = !!access?.isAdmin || !!access?.menus?.includes("ts1_jc_allocation");
+  const canSeeAllocation =
+    !!access?.isAdmin || !!access?.menus?.includes("ts1_jc_allocation");
 
   // State for delete confirmation dialog
   const [openDeleteDialog, setOpenDeleteDialog] = useState(false);
@@ -202,7 +207,10 @@ export default function JCHome() {
     { label: "Project Name", value: `${projectName}` },
     { label: "Test Instructions", value: `${testInstructions}` },
     { label: "SRF Number", value: `${srfNumber}` },
-    { label: "SRF Date", value: srfDate ? dayjs(srfDate).format("DD/MM/YYYY") : "" },
+    {
+      label: "SRF Date",
+      value: srfDate ? dayjs(srfDate).format("DD/MM/YYYY") : "",
+    },
     { label: "PO Number", value: jobcardRaw?.po_number || "" },
     { label: "DC Number", value: jobcardRaw?.dcform_number || "" },
     {
@@ -227,7 +235,11 @@ export default function JCHome() {
       label: "JC Close Date",
       value: `${jcCloseDate ? dayjs(jcCloseDate).format("DD/MM/YYYY") : ""}`,
     },
-    { label: "Observations", value: <RichTextView value={observations || ""} />, wide: true },
+    {
+      label: "Observations",
+      value: <RichTextView value={observations || ""} />,
+      wide: true,
+    },
   ];
 
   // Everyone who can open TS1 job cards (menu access) sees their details
@@ -388,7 +400,13 @@ export default function JCHome() {
   // Reports column: one call for the job cards in the table
   useEffect(() => {
     // the month's job cards, or the search results (any month)
-    const jcNumbers = [...new Set((searchResults ?? jcTableData ?? []).map((r) => r.jc_number).filter(Boolean))];
+    const jcNumbers = [
+      ...new Set(
+        (searchResults ?? jcTableData ?? [])
+          .map((r) => r.jc_number)
+          .filter(Boolean),
+      ),
+    ];
     if (!jcNumbers.length) return undefined;
     let live = true;
     const load = () =>
@@ -503,7 +521,13 @@ export default function JCHome() {
       headerClassName: "custom-header-color",
       renderCell: (params) =>
         params.value ? (
-          <Tooltip title={params.row.jc_support_staff ? `Supporting: ${String(params.row.jc_support_staff).split(",").join(", ")}` : ""}>
+          <Tooltip
+            title={
+              params.row.jc_support_staff
+                ? `Supporting: ${String(params.row.jc_support_staff).split(",").join(", ")}`
+                : ""
+            }
+          >
             <span>{params.value}</span>
           </Tooltip>
         ) : (
@@ -523,7 +547,11 @@ export default function JCHome() {
         params.value ? (
           <Chip
             size="small"
-            color={STATUS_COLORS[params.value === "Close" ? "Closed" : params.value] || "default"}
+            color={
+              STATUS_COLORS[
+                params.value === "Close" ? "Closed" : params.value
+              ] || "default"
+            }
             label={params.value}
           />
         ) : (
@@ -542,20 +570,39 @@ export default function JCHome() {
         const s = reportSummary[params.row.jc_number];
         if (!s) return "";
         // the most urgent open stage first
-        const order = ["returned", "changes_requested", "in_review", "accepted", "to_prepare", "prepared", "reviewed", "draft_sent"];
+        const order = [
+          "returned",
+          "changes_requested",
+          "in_review",
+          "accepted",
+          "to_prepare",
+          "prepared",
+          "reviewed",
+          "draft_sent",
+        ];
         const open = order.filter((k) => s.stages[k]);
         const main = open[0];
         return (
           <Tooltip
             title={[
-              ...Object.entries(s.stages).map(([k, n]) => `${n} ${STAGE_TEXT[k] || k}`),
+              ...Object.entries(s.stages).map(
+                ([k, n]) => `${n} ${STAGE_TEXT[k] || k}`,
+              ),
               s.overdue ? `${s.overdue} overdue` : "",
               s.mine ? `${s.mine} waiting on you` : "",
             ]
               .filter(Boolean)
               .join(" · ")}
           >
-            <Box sx={{ display: "flex", gap: 0.5, alignItems: "center", justifyContent: "center", flexWrap: "wrap" }}>
+            <Box
+              sx={{
+                display: "flex",
+                gap: 0.5,
+                alignItems: "center",
+                justifyContent: "center",
+                flexWrap: "wrap",
+              }}
+            >
               {main ? (
                 <Chip
                   size="small"
@@ -627,20 +674,25 @@ export default function JCHome() {
     }));
   };
 
-  const statusOf = (row) => (row.jc_status === "Close" ? "Closed" : row.jc_status);
+  const statusOf = (row) =>
+    row.jc_status === "Close" ? "Closed" : row.jc_status;
   const ts1JcDataWithSerialNumbers = addSerialNumbersToRows(
-    statusFilter ? filteredJcData.filter((row) => statusOf(row) === statusFilter) : filteredJcData,
+    statusFilter
+      ? filteredJcData.filter((row) => statusOf(row) === statusFilter)
+      : filteredJcData,
   );
 
   // on changing the month-year selection:
   const handleYearOfJC = (event) => {
     const newYear = event.target.value;
     setJCYear(newYear);
+    setSelectedJCDateRange(null); // the month view again (and the search follows it)
     // Month update will be handled by useEffect above
   };
 
   const handleMonthOfJC = (event) => {
     setJCMonth(event.target.value);
+    setSelectedJCDateRange(null);
   };
 
   const openSelectedRowJCData = (item) => {
@@ -694,6 +746,8 @@ export default function JCHome() {
   };
 
   // Search results of all job cards (null: back to the month view)
+  // The search looks in the period shown: the date range if one is picked, else the month
+  const jcSearchPeriod = searchPeriod(jcYear, jcMonth, selectedJCDateRange);
   const onSearchResults = (rows, info = null) => {
     setSearchResults(rows);
     setSearchInfo(rows ? info : null);
@@ -815,34 +869,49 @@ export default function JCHome() {
         <Box display="flex" alignItems="center" gap={2} flexWrap="wrap" mb={2}>
           <Box flex={1} minWidth={220}>
             <Typography variant="h5" fontWeight={700} color="#003366">
-              TS1 Job Cards
+              Environmental Testing Job Cards
             </Typography>
             <Typography variant="body2" color="text.secondary">
               Click a job card to see its tests and generate reports
             </Typography>
           </Box>
           {canSeeAllocation && (
-            <Button variant="outlined" startIcon={<AssignmentIndIcon />} onClick={() => navigate("/ts1_jc_allocation")}>
+            <Button
+              variant="outlined"
+              startIcon={<AssignmentIndIcon />}
+              onClick={() => navigate("/ts1_jc_allocation")}
+            >
               JC Allocation
             </Button>
           )}
           {canSeeDashboard && (
-            <Button variant="outlined" startIcon={<InsightsIcon />} onClick={() => navigate("/ts1_jc_insights")}>
+            <Button
+              variant="outlined"
+              startIcon={<InsightsIcon />}
+              onClick={() => navigate("/ts1_jc_insights")}
+            >
               JC Dashboard
             </Button>
           )}
-          <Button variant="contained" startIcon={<AddIcon />} onClick={onClickNewJCButton}>
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={onClickNewJCButton}
+          >
             New job card
           </Button>
         </Box>
-
 
         <Stack direction="row" gap={1} flexWrap="wrap" mb={2}>
           {[
             ["", "All", filteredJcData.length],
             ["Open", "Open", jcStatusRawData.jcOpenCount],
             ["Running", "Running", jcStatusRawData.jcRunningCount],
-            ["Test Completed", "Test completed", jcStatusRawData.jcTestCompletedCount],
+            [
+              "Test Completed",
+              "Test completed",
+              jcStatusRawData.jcTestCompletedCount,
+            ],
             ["Closed", "Closed", jcStatusRawData.jcClosedCount],
           ].map(([value, label, count]) => (
             <Chip
@@ -903,20 +972,25 @@ export default function JCHome() {
           </Grid>
 
           <Grid item xs={12} md={4} container justifyContent="flex-end">
-            <JobcardSearch lab="ts1" onResults={onSearchResults} onSearching={setSearching} />
+            <JobcardSearch
+              lab="ts1"
+              period={jcSearchPeriod}
+              onResults={onSearchResults}
+              onSearching={setSearching}
+            />
           </Grid>
         </Grid>
         {(searching || searchInfo) && (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
             {searching
-              ? "Searching all job cards..."
+              ? `Searching the job cards of ${jcSearchPeriod?.label || "this period"}...`
               : searchInfo.error
                 ? "The search failed. Try again."
-                : `Search results from all months: ${searchResults.length}${searchInfo.more ? "+ (showing the latest 300)" : ""} job card(s) for "${searchInfo.query}". Clear the search to go back to the month view.`}
+                : `Search results in ${jcSearchPeriod?.label || "this period"}: ${searchResults.length}${searchInfo.more ? "+ (showing the latest 300)" : ""} job card(s) for "${searchInfo.query}". Clear the search to see every job card of the period.`}
           </Typography>
         )}
 
-        {(
+        {
           <>
             {ts1JcDataWithSerialNumbers.length === 0 ? (
               <EmptyCard message="No JC Found" />
@@ -969,7 +1043,7 @@ export default function JCHome() {
               </Grid>
             </Grid>
           </>
-        )}
+        }
 
         {openJCPreview && (
           <JCPreview

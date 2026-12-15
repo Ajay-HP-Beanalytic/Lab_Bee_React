@@ -42,6 +42,9 @@ const API = `${serverBaseAddress}/api/test_durations`;
 
 const fmt = (v) => (v === undefined || v === null || v === "" ? null : v);
 
+// Values of a method that apply to this test type (number of shocks: only shock and bump)
+const paramsFor = (meta, method, type) => (meta.params[method] || []).filter((p) => !p.only || p.only.includes(type?.code));
+
 // "Buffer 1 h · Min 1 h · 3 axes" for a rule's values
 const summary = (params, meta) =>
   Object.entries(params || {})
@@ -106,7 +109,7 @@ function RuleDialog({ open, type, rule, standardRow, meta, onClose, onSaved }) {
 
   if (!open || !type) return null;
   const method = standardRow ? base?.method : form.method;
-  const list = method ? [...(meta.params[method] || []), ...meta.common] : meta.common;
+  const list = method ? [...paramsFor(meta, method, type), ...meta.common] : meta.common;
   const setParam = (k, v) => setForm((f) => ({ ...f, params: { ...f.params, [k]: v } }));
 
   const save = async () => {
@@ -213,7 +216,7 @@ function TryIt({ type, meta }) {
         Enter what the customer's spec says. Empty values come from the test type defaults above.
       </Typography>
       {/* <TextField fullWidth size="small" label="Customer's standard (optional)" value={standard} onChange={(e) => setStandard(e.target.value)} sx={{ mb: 1.5 }} /> */}
-      <ParamFields list={meta.params[method] || []} values={params} onChange={(k, v) => setParams((p) => ({ ...p, [k]: v }))} />
+      <ParamFields list={paramsFor(meta, method, type)} values={params} onChange={(k, v) => setParams((p) => ({ ...p, [k]: v }))} />
       <Box display="flex" alignItems="center" gap={2} mt={1} flexWrap="wrap">
         <FormControlLabel
           control={<Checkbox size="small" checked={addBuffer} onChange={(e) => setAddBuffer(e.target.checked)} />}

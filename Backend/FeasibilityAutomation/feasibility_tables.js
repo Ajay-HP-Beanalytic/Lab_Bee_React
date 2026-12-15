@@ -138,6 +138,8 @@ const CHAMBER_COLUMNS = {
   vib_table_width_mm: "DECIMAL(10,2) DEFAULT NULL",
   // Peak-to-peak
   vib_displacement_mm: "DECIMAL(10,2) DEFAULT NULL",
+  // Chamber ID of the machine it is used together with in a combined test (VIB-2 with TCC-5)
+  combined_with: "VARCHAR(50) DEFAULT NULL",
   // How the linked test types were set: NULL = not yet, 'auto' = from the job card mapping, 'reviewed'
   test_types_status: "VARCHAR(10) DEFAULT NULL",
   is_active: "TINYINT(1) NOT NULL DEFAULT 1",
@@ -328,6 +330,9 @@ const EMAIL_INTAKE_COLUMNS = {
     // suggests it); NULL = the suggestion is used
     nabl_status: "VARCHAR(10) DEFAULT NULL", // 'nabl' | 'non_nabl'
     nabl_note: "VARCHAR(255) DEFAULT NULL",
+    // Values the system suggested and a tester accepted, stated on the quote:
+    // {"ramp_rate": {"value": 1, "why": "usual for IEC 60068-2-14"}}
+    accepted_values: "JSON DEFAULT NULL",
   },
   inbound_emails: {
     // created | duplicate | followup | linked | ignored (NULL = not handled yet)
@@ -765,6 +770,8 @@ async function migrateMasterData() {
     for (const [column, definition] of Object.entries(CHAMBER_COLUMNS)) {
       if (!haveChamber.has(column)) await q(`ALTER TABLE ts1_chamber_spec ADD COLUMN ${column} ${definition}`);
     }
+    // Once, with the new column: what the lab told us on 15 Dec 2026
+    if (!haveChamber.has("combined_with")) await setLabAnswers(q);
 
     // First version priced pre-compliance / compliance by minimum hours (never used)
     const priceCols = await q(
@@ -803,6 +810,33 @@ async function migrateMasterData() {
     console.log("Error migrating master data tables", err);
     return false;
   }
+}
+
+// VIB-2 is used together with TCC-5 for combined tests, and shocks are run at 60-80 per
+// minute (the slowest is used, so the hours are never too low). Both can be changed on
+// the TS1 Chambers and Test Durations pages; a value already there is kept.
+async function setLabAnswers(q) {
+  await q("UPDATE ts1_chamber_spec SET combined_with = 'TCC-5' WHERE chamber_id = 'VIB-2' AND combined_with IS NULL");
+  // This note was only a test; the machine does all vibration tests
+  await q(
+    `UPDATE ts1_chamber_spec SET special_notes = NULLIF(TRIM(REPLACE(special_notes, 'DUE TO MACHINE ISSUE ONLY CONDUCTING RANDOM VIBRATION & BUMP TEST ONLY LESSER TIME TEST ONLY.', '')), '')
+     WHERE chamber_id = 'VIB-2'`,
+  );
+  await q(
+    `UPDATE test_duration_rules r JOIN test_types t ON t.id = r.test_type_id
+     SET r.params = JSON_SET(COALESCE(r.params, '{}'), '$.pulses_per_min', 60)
+     WHERE t.code IN ('SHOCK', 'BUMP') AND r.standard = '' AND JSON_EXTRACT(r.params, '$.pulses_per_min') IS NULL`,
+  );
+  await setCombinedPrice(q);
+}
+
+// Vibration + temperature together: 10000 per hour for now, unless a price was entered
+async function setCombinedPrice(q) {
+  const [type] = await q("SELECT id FROM test_types WHERE code = 'COMB' AND department = 'TS1'");
+  if (!type || (await q("SELECT price_id FROM test_price_test_types WHERE test_type_id = ?", [type.id])).length) return;
+  if ((await q("SELECT id FROM test_prices WHERE code = 'TS1-COMB'")).length) return;
+  const { insertId } = await q("INSERT INTO test_prices (code, name, department, charged_per, rate, is_active) VALUES ('TS1-COMB', 'Combined vibration and thermal test', 'TS1', 'hour', 10000, 1)");
+  await q("INSERT INTO test_price_test_types (price_id, test_type_id) VALUES (?, ?)", [insertId, type.id]);
 }
 
 async function migrateFeasibilityForEmailIntake() {

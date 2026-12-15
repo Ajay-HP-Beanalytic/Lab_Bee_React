@@ -44,7 +44,18 @@ async function ensurePhotoTables() {
     ) COMMENT='Photos of TS1 reports (Appendix A), with phase, group, caption, size and order'`);
   // graphs may be Word files too: their type does not fit the first column size
   await query("ALTER TABLE ts1_report_photos MODIFY mime VARCHAR(100) NOT NULL");
+  // a label printed with the photo (e.g. its sample serial number): above or below it, left / centre / right
+  const ignoreDup = (e) => {
+    if (e.code !== "ER_DUP_FIELDNAME") throw e;
+  };
+  await query("ALTER TABLE ts1_report_photos ADD COLUMN label VARCHAR(500)").catch(ignoreDup);
+  await query("ALTER TABLE ts1_report_photos ADD COLUMN label_place VARCHAR(10) NOT NULL DEFAULT 'top'").catch(ignoreDup);
+  await query("ALTER TABLE ts1_report_photos ADD COLUMN label_align VARCHAR(10) NOT NULL DEFAULT 'center'").catch(ignoreDup);
 }
+
+const LABEL_PLACES = ["top", "bottom"];
+const LABEL_ALIGNS = ["left", "center", "right"];
+const labelOf = (v) => String(v || "").trim().slice(0, 500) || null;
 
 const wf = () => require("./TS1ReportWorkflowAPI");
 const { imageSize } = require("./reportFinalize");
@@ -55,6 +66,9 @@ const out = (p) => ({
   phase: p.phase,
   group: p.group_label || "",
   caption: p.caption || "",
+  label: p.label || "",
+  labelPlace: p.label_place || "top",
+  labelAlign: p.label_align || "center",
   layout: p.layout,
   order: p.sort_order,
   width: p.width,
@@ -102,6 +116,10 @@ async function upload(req) {
   const phase = PHASES.includes(req.body?.phase) ? req.body.phase : "setup";
   const layout = LAYOUTS.includes(req.body?.layout) ? req.body.layout : phase === "graph" ? "portrait" : "half";
   const group = String(req.body?.group || "").trim().slice(0, 255) || null;
+  // a label typed before uploading goes on every photo of this upload
+  const label = labelOf(req.body?.label);
+  const labelPlace = LABEL_PLACES.includes(req.body?.labelPlace) ? req.body.labelPlace : "top";
+  const labelAlign = LABEL_ALIGNS.includes(req.body?.labelAlign) ? req.body.labelAlign : "center";
   const [{ m }] = await query("SELECT COALESCE(MAX(sort_order), 0) AS m FROM ts1_report_photos WHERE test_detail_id = ? AND phase = ?", [t.id, phase]);
   const folder = path.join(wf().ISSUED_DIR(), String(dayjs().year()), wf().safe(t.jc_number), String(t.id), "photos");
   await fs.ensureDir(folder);
@@ -128,9 +146,9 @@ async function upload(req) {
     const name = `${dayjs().format("YYYYMMDD-HHmmss")}_${Math.random().toString(36).slice(2, 8)}.${isDocx ? "docx" : isJpeg ? "jpg" : "png"}`;
     await fs.writeFile(path.join(folder, name), b);
     const res = await query(
-      `INSERT INTO ts1_report_photos (test_detail_id, jc_number, phase, group_label, layout, sort_order, file_path, original_name, mime, width, height, size, uploaded_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [t.id, t.jc_number, phase, group, layout, order, wf().relOf(path.join(folder, name)), String(f.originalname || "").slice(0, 500),
+      `INSERT INTO ts1_report_photos (test_detail_id, jc_number, phase, group_label, label, label_place, label_align, layout, sort_order, file_path, original_name, mime, width, height, size, uploaded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [t.id, t.jc_number, phase, group, label, labelPlace, labelAlign, layout, order, wf().relOf(path.join(folder, name)), String(f.originalname || "").slice(0, 500),
         isDocx ? DOCX : isJpeg ? "image/jpeg" : "image/png", size?.w || null, size?.h || null, b.length, me.name],
     );
     saved.push(res.insertId);
@@ -166,6 +184,9 @@ async function update(req) {
   }
   if (b.group !== undefined) sets.group_label = String(b.group || "").trim().slice(0, 255) || null;
   if (b.caption !== undefined) sets.caption = String(b.caption || "").trim().slice(0, 500) || null;
+  if (b.label !== undefined) sets.label = labelOf(b.label);
+  if (LABEL_PLACES.includes(b.labelPlace)) sets.label_place = b.labelPlace;
+  if (LABEL_ALIGNS.includes(b.labelAlign)) sets.label_align = b.labelAlign;
   if (LAYOUTS.includes(b.layout)) sets.layout = b.layout;
   if (Object.keys(sets).length) await query("UPDATE ts1_report_photos SET ? WHERE id = ?", [sets, p.id]);
   return out(await photoRow(p.id));

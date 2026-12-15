@@ -9,7 +9,8 @@ import { createTestDetailsInfoTable } from "./TestDetailsInfoTable";
 import { testPhotoParts } from "./CompleteTestImages";
 import { graphBlocks } from "./TestGraphImages";
 import { endOfTheReportLine } from "./EndOfReportText";
-import { pageBreakParagraph, tableNumbering } from "./Report_Functions/docxHelpers";
+import { breaksIntoNextParagraph, pageBreakParagraph, tableNumbering } from "./Report_Functions/docxHelpers";
+import { pageBreaksOf } from "./reportLayouts";
 import { embedDocuments } from "./Report_Functions/embeddedDocuments";
 
 /**
@@ -93,6 +94,8 @@ export const reportFlow = async (comprehensiveData, reportConfig, embeds = []) =
   const builderEuts = reportConfig?.content?.euts || [];
   const graphData = builderEuts.length ? { ...comprehensiveData, currentTestEutRows: builderEuts } : comprehensiveData;
   const blocks = await graphBlocks(graphData, reportConfig, embeds);
+  // graph images on a new page, unless switched off in the builder (Photos step > Pages)
+  const graphPage = pageBreaksOf(reportConfig?.content).graphs;
   const placed = new Set();
   for (const part of testPhotoParts(comprehensiveData, reportConfig)) {
     add(false, part.elements);
@@ -100,11 +103,11 @@ export const reportFlow = async (comprehensiveData, reportConfig, embeds = []) =
     for (const b of blocks) {
       if (b.group === part.group) {
         placed.add(b);
-        add(b.landscape, b.children, b.newPage, b.document);
+        add(b.landscape, b.children, b.newPage && graphPage, b.document);
       }
     }
   }
-  for (const b of blocks) if (!placed.has(b)) add(b.landscape, b.children, b.newPage, b.document);
+  for (const b of blocks) if (!placed.has(b)) add(b.landscape, b.children, b.newPage && graphPage, b.document);
 
   add(false, endOfTheReportLine());
   return flow;
@@ -165,7 +168,8 @@ export const GenerateReportDocument = async (comprehensiveData, reportConfig = {
           ? { headers: { default: createHeader(isNABL, beaLogoBase64, config.testCode, config.testReportNumber, config.ulrNumber, isDraft, landscape) } }
           : {}),
         footers: { default: createFooter(config.docControl) },
-        children,
+        // a page break goes into the heading after it: one Backspace in Word takes it out
+        children: breaksIntoNextParagraph(children),
       })),
     });
 

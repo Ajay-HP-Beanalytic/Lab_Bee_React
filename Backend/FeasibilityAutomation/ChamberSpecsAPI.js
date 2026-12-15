@@ -41,6 +41,8 @@ const COLUMNS = [
   num("vibration_freq_min_hz", "Min Vibration Frequency (Hz)", 14),
   num("vibration_freq_max_hz", "Max Vibration Frequency (Hz)", 14),
   num("vibration_max_g", "Max Vibration (g)"),
+  // Chamber ID of the other machine of a combined test (VIB-2 is used with TCC-5)
+  { header: "Used Together With (Chamber ID)", key: "combined_with", width: 18, upper: true },
   { header: "NABL Accredited (Yes/No)", key: "is_nabl_accredited", width: 12, type: "yesno", default: 0 },
   { header: "Sort Order", key: "sort_order", width: 10, type: "int" },
   { header: "Active (Yes/No)", key: "is_active", width: 10, type: "yesno", default: 1 },
@@ -418,4 +420,4 @@ const chamberSpecsAPIs = (app) => {
   })));
 };
 
-module.exports = { chamberSpecsAPIs, CHAMBER_COLUMNS: COLUMNS };
+module.exports = { chamberSpecsAPIs, CHAMBER_COLUMNS: COLUMNS, loadChambers, addCalibration };

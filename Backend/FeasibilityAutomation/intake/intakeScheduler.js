@@ -95,6 +95,7 @@ const startEmailIntake = async () => {
     "UPDATE intake_runs SET status = 'failed', error = 'server restarted during run' WHERE status = 'running'",
   );
   schedule.scheduleJob(`*/${minutes} * * * *`, runScheduledIntake);
+  require("../enquiry/readQueue").resumeReading().catch((err) => console.error("[tests] resume failed:", err.message));
   console.log(`[email-intake] enabled, checking ${process.env.RFQ_MAILBOX} every ${minutes} min`);
 };
 

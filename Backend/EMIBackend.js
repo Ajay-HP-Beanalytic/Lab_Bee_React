@@ -18,6 +18,91 @@ async function ts2User(req, { admin = false } = {}) {
   if (!me.isAdmin && !me.menus.includes("ts2_jobcards")) throw Object.assign(new Error("You don't have access to TS2 job cards"), { status: 403 });
   return me;
 }
+
+// The logged-in user, who must have the TS2 slot booking (or TS2 job cards)
+async function ts2SlotUser(req) {
+  const me = await accessOf(req.session?.user_id);
+  if (!me) throw Object.assign(new Error("Please log in again"), { status: 401 });
+  if (!me.isAdmin && !me.menus.includes("ts2_slot_booking") && !me.menus.includes("ts2_jobcards")) {
+    throw Object.assign(new Error("You don't have access to the TS2 slot booking"), { status: 403 });
+  }
+  return me;
+}
+const canMakeTs2Jc = (me) => !!me?.isAdmin || !!me?.menus?.includes("ts2_jobcards");
+
+// Slot booking <-> job card link (added to existing databases):
+//  - emi_jobcards.slotBookingId: the booking the job card was opened from (or the first one linked)
+//  - emi_jobcards.rfqNumber: the customer's RFQ / enquiry number (optional)
+//  - emi_slot_table.jc_number: the job card the booking belongs to (several bookings may share one)
+//  - emi_slot_table.jc_owner / jc_support_staff: the owner and staff suggested while booking; once
+//    the job card exists its own owner counts
+const SLOT_LINK_COLUMNS = {
+  emi_jobcards: [
+    ["slotBookingId", "VARCHAR(255) NULL"],
+    ["rfqNumber", "VARCHAR(255) NULL"],
+  ],
+  emi_slot_table: [
+    ["jc_number", "VARCHAR(255) NULL"],
+    ["jc_owner", "VARCHAR(255) NULL"],
+    ["jc_support_staff", "TEXT NULL"],
+  ],
+};
+let slotLinkReady = false;
+let slotLinkAdding = null;
+function ensureSlotLinkColumns() {
+  if (slotLinkReady) return Promise.resolve();
+  if (slotLinkAdding) return slotLinkAdding;
+  const q = (sql, params) => db.promise().query(sql, params).then(([rows]) => rows);
+  slotLinkAdding = (async () => {
+    let failed = false;
+    for (const [table, columns] of Object.entries(SLOT_LINK_COLUMNS)) {
+      try {
+        const have = await q(
+          "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+          [table],
+        );
+        if (!have.length) {
+          failed = true; // table not made yet (first start): try again on the next request
+          continue;
+        }
+        const names = new Set(have.map((c) => c.COLUMN_NAME));
+        for (const [name, ddl] of columns) {
+          if (names.has(name)) continue;
+          await q(`ALTER TABLE ${table} ADD COLUMN ${name} ${ddl}`);
+          console.log(`Added column ${table}.${name}`);
+        }
+      } catch (err) {
+        failed = true;
+        console.error(`Could not add the slot link columns to ${table}:`, err.message);
+      }
+    }
+    slotLinkReady = !failed;
+  })().finally(() => {
+    slotLinkAdding = null;
+  });
+  return slotLinkAdding;
+}
+
+const cleanText = (v, max = 255) => String(v ?? "").trim().slice(0, max);
+const cleanNames = (v) =>
+  [...new Set((Array.isArray(v) ? v : String(v || "").split(",")).map((n) => String(n || "").trim()).filter(Boolean))].slice(0, 10);
+
+/**
+ * Links a slot booking to a job card inside a transaction. Throws 404 when the booking does not
+ * exist and 409 when it already belongs to another job card.
+ */
+async function linkSlotToJc(connection, bookingId, jcNumber) {
+  const [rows] = await connection.query(
+    "SELECT booking_id, jc_number FROM emi_slot_table WHERE booking_id = ? FOR UPDATE",
+    [bookingId],
+  );
+  if (!rows.length) throw Object.assign(new Error(`Slot booking ${bookingId} not found`), { status: 404 });
+  const linked = rows[0].jc_number || "";
+  if (linked && linked !== jcNumber) {
+    throw Object.assign(new Error(`Slot booking ${bookingId} already belongs to job card ${linked}`), { status: 409 });
+  }
+  if (!linked) await connection.query("UPDATE emi_slot_table SET jc_number = ? WHERE booking_id = ?", [jcNumber, bookingId]);
+}
 require("dotenv").config(); // Ensure .env is loaded
 
 // Add the calibration certificate columns to an existing emi_calibrations_table
@@ -44,6 +129,8 @@ function migrateEmiCalibrationCertificateColumns() {
 function emiJobcardsAPIs(app, io, labbeeUsers) {
   // Ensure the calibration certificate columns exist on startup
   migrateEmiCalibrationCertificateColumns();
+  // and the slot booking <-> job card columns (tried again on use if the tables are not made yet)
+  setTimeout(() => ensureSlotLinkColumns().catch(() => {}), 3000);
 
   ///////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -363,6 +450,8 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
       slotDuration,
       jcIncharge,
     } = stepTwoData;
+    const slotBookingId = cleanText(stepTwoData.slotBookingId);
+    const rfqNumber = cleanText(stepTwoData.rfqNumber);
 
     const { observations, jcClosedDate, jcStatus } = stepThreeData;
 
@@ -384,6 +473,7 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
     let connection;
     try {
       // Establish a connection
+      await ensureSlotLinkColumns();
       connection = await db.promise().getConnection();
 
       // Start a transaction
@@ -421,7 +511,7 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
       const sql = `INSERT INTO emi_jobcards(
               jcNumber, quoteNumber, poNumber, jcOpenDate, itemReceivedDate, typeOfRequest, sampleCondition, slotDuration, 
               companyName, companyAddress, customerName, customerEmail, customerNumber, projectName, reportType, conformityData, jcIncharge, jcStatus, jcClosedDate, 
-              observations, lastUpdatedBy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+              observations, lastUpdatedBy, slotBookingId, rfqNumber) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
       const jcValues = [
         newJcNumber,
@@ -446,9 +536,13 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
         observations || "",
         // jcLastModifiedBy || loggedInUser,
         loggedInUser,
+        slotBookingId || null,
+        rfqNumber || null,
       ];
 
       await connection.query(sql, jcValues);
+      // the slot booking it was opened from now belongs to this job card
+      if (slotBookingId) await linkSlotToJc(connection, slotBookingId, newJcNumber);
 
       // Insert EUT table data (emi_eut_table)
       if (eutTableRows && eutTableRows.length > 0) {
@@ -586,9 +680,9 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
         // srfNumber: newSrfNumber,
       });
     } catch (error) {
-      console.log(error);
+      if (!error.status) console.log(error);
       if (connection) await connection.rollback(); // Rollback transaction in case of error
-      return res.status(500).json({ message: "Internal server error" });
+      return res.status(error.status || 500).json({ message: error.status ? error.message : "Internal server error" });
     } finally {
       if (connection) await connection.release(); // Release the connection back to the pool
     }
@@ -712,6 +806,8 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
       sampleCondition,
       slotDuration,
     } = stepTwoData;
+    const slotBookingId = cleanText(stepTwoData.slotBookingId);
+    const rfqNumber = cleanText(stepTwoData.rfqNumber);
     const { observations, jcClosedDate, jcStatus } = stepThreeData;
 
     // Date formatting
@@ -728,6 +824,7 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
     let jcNumber;
     let connection;
     try {
+      await ensureSlotLinkColumns();
       // Establish a connection
       connection = await db.promise().getConnection();
 
@@ -755,6 +852,8 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
           oldVal: existingJC.quoteNumber,
         },
         { name: "poNumber", newVal: poNumber, oldVal: existingJC.poNumber },
+        { name: "slotBookingId", newVal: slotBookingId, oldVal: existingJC.slotBookingId },
+        { name: "rfqNumber", newVal: rfqNumber, oldVal: existingJC.rfqNumber },
         {
           name: "jcOpenDate",
           newVal: formattedOpenDate,
@@ -890,7 +989,9 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
                 jcStatus = ?, 
                 jcClosedDate = ?, 
                 observations = ?, 
-                lastUpdatedBy = ?
+                lastUpdatedBy = ?,
+                slotBookingId = ?,
+                rfqNumber = ?
             WHERE id = ?`;
 
       const jobCardValues = [
@@ -913,8 +1014,22 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
         formattedCloseDate || null,
         observations || "",
         lastUpdatedByValue,
+        slotBookingId || null,
+        rfqNumber || null,
         id,
       ];
+
+      // A changed slot booking ID: the new booking joins this job card (the old one is let go
+      // if it was linked to it)
+      if (slotBookingId !== cleanText(existingJC.slotBookingId)) {
+        if (slotBookingId) await linkSlotToJc(connection, slotBookingId, jcNumber);
+        if (existingJC.slotBookingId) {
+          await connection.query(
+            "UPDATE emi_slot_table SET jc_number = NULL WHERE booking_id = ? AND jc_number = ?",
+            [existingJC.slotBookingId, jcNumber],
+          );
+        }
+      }
 
       await connection.query(updateJobCardSql, jobCardValues);
 
@@ -1807,11 +1922,21 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
   });
 
   //API to book a new slot for EMI-EMC chamber:
-  app.post("/api/bookNewEMISlot", (req, res) => {
-    const { formData } = req.body;
+  app.post("/api/bookNewEMISlot", async (req, res) => {
+    let me;
+    try {
+      me = await ts2SlotUser(req);
+      await ensureSlotLinkColumns();
+    } catch (err) {
+      return res.status(err.status || 500).json({ message: err.message });
+    }
+    const { formData = {} } = req.body;
+    // owner / supporting staff suggested for the job card (the usual rules apply when it is saved)
+    const owner = cleanText(formData.jc_owner);
+    const support = cleanNames(formData.jc_support_staff).filter((n) => n !== owner);
 
-    const sql = `INSERT INTO emi_slot_table(booking_id, company_name, customer_name, customer_email, customer_phone, slot_type, test_type, test_name, custom_test_name, test_standard, custom_standard, chamber_allotted, slot_start_datetime, slot_end_datetime, slot_duration, remarks, slot_booked_by, lastUpdatedBy)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    const sql = `INSERT INTO emi_slot_table(booking_id, company_name, customer_name, customer_email, customer_phone, slot_type, test_type, test_name, custom_test_name, test_standard, custom_standard, chamber_allotted, slot_start_datetime, slot_end_datetime, slot_duration, remarks, slot_booked_by, lastUpdatedBy, jc_owner, jc_support_staff)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
     // const formattedSlotStartDateTime = moment(
     //   formData.slot_start_datetime
@@ -1839,8 +1964,10 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
       formData.slot_end_datetime, // Already formatted in frontend
       formData.slot_duration,
       formData.remarks,
-      formData.slot_booked_by,
-      formData.lastUpdatedBy,
+      me.user.name,
+      me.user.name,
+      owner || null,
+      support.join(",") || null,
     ];
 
     db.query(sql, values, (error, result) => {
@@ -1858,14 +1985,27 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
   });
 
   //API to update the slot for EMI-EMC:
-  app.post("/api/updateEMISlot/:booking_id", (req, res) => {
+  app.post("/api/updateEMISlot/:booking_id", async (req, res) => {
+    let me;
+    try {
+      me = await ts2SlotUser(req);
+      await ensureSlotLinkColumns();
+    } catch (err) {
+      return res.status(err.status || 500).json({ message: err.message });
+    }
     const { booking_id } = req.params;
-    const { formData } = req.body;
+    const { formData = {} } = req.body;
+    const owner = cleanText(formData.jc_owner);
+    const support = cleanNames(formData.jc_support_staff).filter((n) => n !== owner);
 
+    // the booked-by name stays; once the booking has a job card, its owner is kept on the job card
     const sql = `UPDATE emi_slot_table SET company_name = ?, customer_name = ?, customer_email = ?, customer_phone = ?,
                 slot_type = ?, test_type = ?, test_name = ?, custom_test_name = ?,
                 test_standard = ?, custom_standard = ?, chamber_allotted = ?, slot_start_datetime = ?, slot_end_datetime = ?, slot_duration = ?, remarks = ?, 
-                slot_booked_by = ?, lastUpdatedBy = ? WHERE booking_id = ?`;
+                slot_booked_by = COALESCE(NULLIF(slot_booked_by, ''), ?), lastUpdatedBy = ?,
+                jc_owner = IF(jc_number IS NULL OR jc_number = '', ?, jc_owner),
+                jc_support_staff = IF(jc_number IS NULL OR jc_number = '', ?, jc_support_staff)
+                WHERE booking_id = ?`;
 
     // const formattedSlotStartDateTime = moment(
     //   formData.slot_start_datetime
@@ -1893,8 +2033,10 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
       formData.slot_end_datetime, // Already formatted in frontend
       formData.slot_duration,
       formData.remarks,
-      formData.slot_booked_by,
-      formData.lastUpdatedBy,
+      me.user.name,
+      me.user.name,
+      owner || null,
+      support.join(",") || null,
       booking_id,
     ];
 
@@ -1913,7 +2055,12 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
   });
 
   // API to delete the EMI slot:
-  app.delete("/api/deleteEMISlot/:booking_id", (req, res) => {
+  app.delete("/api/deleteEMISlot/:booking_id", async (req, res) => {
+    try {
+      await ts2SlotUser(req);
+    } catch (err) {
+      return res.status(err.status || 500).json({ message: err.message });
+    }
     const { booking_id } = req.params;
 
     const sql = "DELETE FROM emi_slot_table WHERE booking_id = ?";
@@ -1939,8 +2086,20 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
   });
 
   //API to get the EMI slot bookings:
-  app.get("/api/getEMISlotBookings", (req, res) => {
-    const query = "SELECT * FROM emi_slot_table";
+  // A booking with its job card (owner, status) when it has one
+  const SLOT_WITH_JC = `SELECT s.*, j.id AS jc_id, j.jcIncharge AS jc_incharge, j.jcSupportStaff AS jc_incharge_support, j.jcStatus AS jc_status
+    FROM emi_slot_table s LEFT JOIN emi_jobcards j ON j.jcNumber = s.jc_number AND s.jc_number <> ''`;
+  const slotWithJc = async (sql, params) => {
+    try {
+      await ensureSlotLinkColumns();
+    } catch (err) {
+      // listed without the job card columns below
+    }
+    return slotLinkReady ? sql.replace("SELECT * FROM emi_slot_table", SLOT_WITH_JC).replace("WHERE booking_id", "WHERE s.booking_id") : sql;
+  };
+
+  app.get("/api/getEMISlotBookings", async (req, res) => {
+    const query = await slotWithJc("SELECT * FROM emi_slot_table");
     db.query(query, (error, result) => {
       if (error) {
         return res.status(500).json({ error: "Database error" });
@@ -1950,15 +2109,94 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
   });
 
   //API to edit or update the selected booking id:
-  app.get("/api/getEMISlotData/:booking_id", (req, res) => {
+  app.get("/api/getEMISlotData/:booking_id", async (req, res) => {
     const { booking_id } = req.params;
-    const query = "SELECT * FROM emi_slot_table WHERE booking_id = ?";
+    const query = await slotWithJc("SELECT * FROM emi_slot_table WHERE booking_id = ?");
     db.query(query, [booking_id], (error, result) => {
       if (error) {
         return res.status(500).json({ error: "Database error" });
       }
       res.send(result);
     });
+  });
+
+  // What the slot booking page needs to link bookings to job cards: whether this user can make
+  // TS2 job cards, and the job cards a booking can join (open ones first, newest first)
+  app.get("/api/emi-slot/jc-options", async (req, res) => {
+    try {
+      const me = await ts2SlotUser(req);
+      const [jobcards] = await db.promise().query(
+        `SELECT id, jcNumber, companyName, jcStatus, jcIncharge, jcOpenDate FROM emi_jobcards
+          ORDER BY (jcStatus IN ('Close', 'Closed')), id DESC LIMIT 300`,
+      );
+      res.json({ canCreateJc: canMakeTs2Jc(me), jobcards });
+    } catch (err) {
+      res.status(err.status || 500).json({ message: err.status ? err.message : "Could not load the job cards" });
+    }
+  });
+
+  // PUT { jcNumber }: the booking joins that job card ("" = let it go). A job card with no slot
+  // booking ID gets this one.
+  app.put("/api/emi-slot/:booking_id/jc", async (req, res) => {
+    let connection;
+    try {
+      const me = await ts2SlotUser(req);
+      if (!canMakeTs2Jc(me)) throw Object.assign(new Error("You don't have access to TS2 job cards"), { status: 403 });
+      await ensureSlotLinkColumns();
+      const bookingId = cleanText(req.params.booking_id);
+      const jcNumber = cleanText(req.body?.jcNumber);
+      connection = await db.promise().getConnection();
+      await connection.beginTransaction();
+      const [slots] = await connection.query("SELECT jc_number FROM emi_slot_table WHERE booking_id = ? FOR UPDATE", [bookingId]);
+      if (!slots.length) throw Object.assign(new Error(`Slot booking ${bookingId} not found`), { status: 404 });
+      const was = slots[0].jc_number || "";
+      if (jcNumber) {
+        const [jcs] = await connection.query("SELECT id, slotBookingId FROM emi_jobcards WHERE jcNumber = ?", [jcNumber]);
+        if (!jcs.length) throw Object.assign(new Error(`Job card ${jcNumber} not found`), { status: 404 });
+        if (was && was !== jcNumber) {
+          throw Object.assign(new Error(`This booking already belongs to job card ${was}. Remove it from that job card first.`), { status: 409 });
+        }
+        await connection.query("UPDATE emi_slot_table SET jc_number = ?, lastUpdatedBy = ? WHERE booking_id = ?", [jcNumber, me.user.name, bookingId]);
+        if (!jcs[0].slotBookingId) {
+          await connection.query("UPDATE emi_jobcards SET slotBookingId = ? WHERE id = ?", [bookingId, jcs[0].id]);
+          await logAuditTrail("emi_jobcards", jcs[0].id, jcNumber, "slotBookingId", "UPDATE", "", bookingId, me.user.name, me.role, me.department, req.ip);
+        }
+      } else if (was) {
+        await connection.query("UPDATE emi_slot_table SET jc_number = NULL, lastUpdatedBy = ? WHERE booking_id = ?", [me.user.name, bookingId]);
+        const [jcs] = await connection.query("SELECT id FROM emi_jobcards WHERE jcNumber = ? AND slotBookingId = ?", [was, bookingId]);
+        if (jcs.length) {
+          await connection.query("UPDATE emi_jobcards SET slotBookingId = NULL WHERE id = ?", [jcs[0].id]);
+          await logAuditTrail("emi_jobcards", jcs[0].id, was, "slotBookingId", "UPDATE", bookingId, "", me.user.name, me.role, me.department, req.ip);
+        }
+      }
+      await connection.commit();
+      res.json({ bookingId, jcNumber: jcNumber || null });
+    } catch (err) {
+      if (connection) await connection.rollback().catch(() => {});
+      if (!err.status) console.error("Slot booking link error:", err);
+      res.status(err.status || 500).json({ message: err.status ? err.message : "Could not link the booking" });
+    } finally {
+      if (connection) connection.release();
+    }
+  });
+
+  // RFQ numbers to suggest on a TS2 job card (the company's first); none when the RFQ register
+  // is not there
+  app.get("/api/emi-jc/rfq-suggestions", async (req, res) => {
+    try {
+      await ts2User(req);
+      const company = cleanText(req.query.company, 500);
+      const [rows] = await db.promise().query(
+        `SELECT rfq_number AS rfqNumber, company_name AS companyName, created_at AS createdAt FROM feasibility_requests
+          WHERE rfq_number IS NOT NULL AND rfq_number <> ''
+          ORDER BY (company_name = ?) DESC, id DESC LIMIT 100`,
+        [company],
+      );
+      res.json(rows);
+    } catch (err) {
+      if (err.status) return res.status(err.status).json({ message: err.message });
+      res.json([]); // no RFQ register: the number is typed in
+    }
   });
 
   ////////////////////////////////////////////////////////

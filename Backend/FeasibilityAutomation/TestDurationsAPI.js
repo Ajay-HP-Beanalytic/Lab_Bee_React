@@ -10,7 +10,8 @@ const squash = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 const loadRules = (testTypeId) =>
   query(
-    `SELECT r.*, u.name AS updated_by_name FROM test_duration_rules r
+    `SELECT r.*, u.name AS updated_by_name, t.code AS type_code FROM test_duration_rules r
+     JOIN test_types t ON t.id = r.test_type_id
      LEFT JOIN labbee_users u ON u.id = r.updated_by
      ${testTypeId ? "WHERE r.test_type_id = ?" : ""}
      ORDER BY r.test_type_id, r.standard`,
@@ -63,11 +64,13 @@ async function durationFor({ testTypeId, standard = "", params = {}, chamber = n
     chamber,
     loadKg,
     addBuffer,
+    typeCode: base?.type_code,
   });
   return { ...result, rule: base || null, standardRule };
 }
 
-const LAB_KEYS = COMMON.map(([k]) => k);
+// pulses_per_min: how fast the lab runs shocks / bumps, used when the customer gives only a number
+const LAB_KEYS = [...COMMON.map(([k]) => k), "pulses_per_min"];
 const labValues = (params) => Object.fromEntries(Object.entries(params || {}).filter(([k]) => LAB_KEYS.includes(k)));
 
 const ALL_KEYS = new Map([...Object.values(PARAMS).flat(), ...COMMON].map(([k, , unit]) => [k, unit]));
@@ -134,7 +137,7 @@ const testDurationsAPIs = (app) => {
     for (const r of rules) byType.set(r.test_type_id, [...(byType.get(r.test_type_id) || []), r]);
     return {
       methods: METHODS,
-      params: Object.fromEntries(Object.entries(PARAMS).map(([m, list]) => [m, list.map(([key, label, unit, required]) => ({ key, label, unit, required: !!required }))])),
+      params: Object.fromEntries(Object.entries(PARAMS).map(([m, list]) => [m, list.map(([key, label, unit, required, only]) => ({ key, label, unit, required: !!required, only }))])),
       common: COMMON.map(([key, label, unit]) => ({ key, label, unit })),
       types: types.map((t) => ({ ...t, charged_per: per.get(t.id) || null, rules: byType.get(t.id) || [] })),
     };

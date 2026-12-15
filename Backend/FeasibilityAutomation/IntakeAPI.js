@@ -7,6 +7,8 @@ const { storeEmailFiles, listForRequest, filePath } = require("./enquiry/attachm
 const { getDraft, linkQuotation } = require("./enquiry/draftQuote");
 const customerProfile = require("./enquiry/customerProfile");
 const testLines = require("./enquiry/testLines");
+const readQueue = require("./enquiry/readQueue");
+const { isLocalAi } = require("./intake/localAi");
 const { dashboard, exportData } = require("./enquiry/dashboard");
 const futureScope = require("./enquiry/futureScope");
 const access = require("../access/accessControl");
@@ -35,6 +37,9 @@ const intakeAPIs = (app) => {
       res.status(err.status || 500).json({ error: err.message });
     }
   };
+
+  // The first person to work on an enquiry has it from then on (never fails the work itself)
+  const started = (id, userId) => workflow.startedBy(id, userId).catch((err) => console.error("enquiry handler:", err.message));
 
   // The enquiries this user's department sees (all, TS1 or TS2 - Users & Access),
   // email and portal, newest first. my_turn = waiting for this user.
@@ -125,6 +130,7 @@ const intakeAPIs = (app) => {
       ]);
       res.json({
         request,
+        local_ai: isLocalAi(), // the AI is the lab's own model, not Claude
         euts,
         tests,
         emails,
@@ -147,7 +153,7 @@ const intakeAPIs = (app) => {
     }
   });
 
-  // Run a workflow action (take, need_info, feasibility_done, reply_sent, ...)
+  // Run a workflow action (need_info, feasibility_done, reply_sent, ...)
   app.post("/api/enquiries/:id/actions/:action", async (req, res) => {
     const userId = requireUser(req, res);
     if (!userId) return;
@@ -202,7 +208,9 @@ const intakeAPIs = (app) => {
       const id = parseInt(req.params.id);
       const [request] = await query("SELECT * FROM feasibility_requests WHERE id = ?", [id]);
       if (!request) return res.status(404).json({ error: "Enquiry not found" });
-      res.json({ draft: await workflow.prepareDraft(id, request, userId) });
+      const draft = await workflow.prepareDraft(id, request, userId);
+      if (request.stage === "quote") await started(id, userId);
+      res.json({ draft });
     } catch (err) {
       console.error("draft quote build error:", err);
       res.status(err.status || 500).json({ error: err.status ? err.message : "Failed to prepare the draft quote" });
@@ -220,6 +228,7 @@ const intakeAPIs = (app) => {
       const value = req.body.value === "" || req.body.value == null ? null : Number(req.body.value);
       await linkQuotation(id, quotationIds, Number.isFinite(value) ? value : null);
       await workflow.logEvent(id, "quotation_saved", { userId, note: quotationIds, data: { quotation_ref: quotationIds, quote_value: value } });
+      await started(id, userId);
       res.json({ success: true });
     } catch (err) {
       console.error("draft quote link error:", err);
@@ -263,13 +272,24 @@ const intakeAPIs = (app) => {
           if (!EDITORS.includes(user.department)) return res.status(403).json({ error: "Your department can't change the tests" });
           if (workflow.STAGES[request.stage]?.closed) return res.status(409).json({ error: "The enquiry is closed. Reopen it to change the tests." });
         }
-        res.json(await action(id, parseInt(req.params.testId), req.body || {}, userId));
+        const result = await action(id, parseInt(req.params.testId), req.body || {}, userId);
+        if (edit) await started(id, userId);
+        res.json(result);
       } catch (err) {
         if (!err.status) console.error(`test lines ${what} error:`, err);
         res.status(err.status || 500).json({ error: err.status ? err.message : `Failed to ${what}` });
       }
     });
-  linesRoute("get", "", async (id) => ({ lines: await testLines.linesFor(id), ...(await testLines.editorMeta()) }), "load the tests");
+  linesRoute(
+    "get",
+    "",
+    async (id) => ({
+      lines: await testLines.linesFor(id),
+      reading: testLines.isReading(id) || readQueue.isWaiting(id), // the AI is on it or it is next
+      ...(await testLines.editorMeta()),
+    }),
+    "load the tests",
+  );
   // AI reads the tests not read yet (force: again, except those a person checked)
   linesRoute(
     "post",
@@ -285,6 +305,15 @@ const intakeAPIs = (app) => {
   // Work a line out with these values without saving (live while editing)
   linesRoute("post", "/:testId/preview", (id, testId, body) => testLines.previewLine(id, testId, body), "work out the line");
   linesRoute("put", "/:testId", (id, testId, body, userId) => testLines.updateLine(id, testId, body, userId), "save the test", { edit: true });
+  // Accept a suggested value: {key: "ramp_rate" | "axes" | "batches" | "units" | "runs"};
+  // {key, confirmed: true}: the customer gave it, so it is no longer "assumed" on the quote
+  linesRoute(
+    "post",
+    "/:testId/accept",
+    (id, testId, body, userId) => (body.confirmed ? testLines.confirmAccepted : testLines.acceptSuggestion)(id, testId, body.key, userId),
+    "accept the value",
+    { edit: true },
+  );
   // {names: ["IP6X dust", "IPX7 immersion"]}
   linesRoute("post", "/:testId/split", (id, testId, body, userId) => testLines.splitLine(id, testId, body.names, userId), "split the test", { edit: true });
   linesRoute("delete", "/:testId", (id, testId, _b, userId) => testLines.removeLine(id, testId, userId), "remove the test", { edit: true });

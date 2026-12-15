@@ -829,11 +829,14 @@ function jobcardsAPIs(app, io, labbeeUsers) {
         reliabilityReportStatus === undefined ? existingRow.reliability_report_status : reliabilityReportStatus;
       const categoryToSave = jcCategory || existingRow.jc_category;
 
+      // Closing and reopening: the Lab Manager, and Administration (which may do all the Lab Manager can)
+      const isManager = !!me.isAdmin || loggedInUserRole === "Lab Manager";
+
       // TS1 Testing (other than the Lab Manager) can't change a closed JC
       if (
         existingJcStatus === "Closed" &&
         loggedInUserDepartment === "TS1 Testing" &&
-        loggedInUserRole !== "Lab Manager"
+        !isManager
       ) {
         return res.status(403).json({
           message: "This job card is closed. Only the Lab Manager can change it.",
@@ -846,13 +849,13 @@ function jobcardsAPIs(app, io, labbeeUsers) {
       if (
         jcStatus === "Closed" &&
         existingJcStatus !== "Closed" &&
-        loggedInUserRole !== "Lab Manager"
+        !isManager
       ) {
         console.error(
           `⚠️ Unauthorized attempt to close JC ${jcNumber} by role: ${loggedInUserRole}`
         );
         return res.status(403).json({
-          message: "Access denied. Only Lab Manager can close job cards.",
+          message: "Access denied. Only the Lab Manager or Administration can close job cards.",
           error: "UNAUTHORIZED_STATUS_CHANGE",
         });
       }
@@ -861,14 +864,14 @@ function jobcardsAPIs(app, io, labbeeUsers) {
       if (
         existingJcStatus === "Closed" &&
         jcStatus !== "Closed" &&
-        loggedInUserRole !== "Lab Manager"
+        !isManager
       ) {
         console.error(
           `⚠️ Unauthorized attempt to reopen closed JC ${jcNumber} by role: ${loggedInUserRole}`
         );
         return res.status(403).json({
           message:
-            "Access denied. Only Lab Manager can reopen closed job cards.",
+            "Access denied. Only the Lab Manager or Administration can reopen closed job cards.",
           error: "UNAUTHORIZED_STATUS_CHANGE",
         });
       }
@@ -2995,13 +2998,14 @@ function jobcardsAPIs(app, io, labbeeUsers) {
     const params = [];
 
     if (startDate && endDate) {
-      dateFilter = "AND td.startDate >= ? AND td.startDate <= ?";
+      // startDate is a date and time: take the whole end day (tests started on it count)
+      dateFilter = "AND td.startDate >= ? AND td.startDate < DATE_ADD(?, INTERVAL 1 DAY)";
       params.push(startDate, endDate);
     } else if (startDate) {
       dateFilter = "AND td.startDate >= ?";
       params.push(startDate);
     } else if (endDate) {
-      dateFilter = "AND td.startDate <= ?";
+      dateFilter = "AND td.startDate < DATE_ADD(?, INTERVAL 1 DAY)";
       params.push(endDate);
     }
 

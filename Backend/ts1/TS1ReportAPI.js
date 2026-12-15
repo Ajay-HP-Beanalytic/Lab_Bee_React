@@ -440,6 +440,8 @@ function ts1ReportAPIs(app) {
       docControl: (await require("./TS1ReportWorkflowAPI").getSettings()).docControl,
       signers: await draftSigners(row),
       saved: await savedProgress(row.id),
+      // an amendment being made: its number, the original's number / date / ULR, the table of amendments
+      amendment: await require("./TS1ReportWorkflowAPI").amendmentForBuilder(row.id),
       // the Word draft "Generate the draft" updates (same version) unless a new one is asked for
       draft: await (async () => {
         const flowApi = require("./TS1ReportWorkflowAPI");

@@ -56,6 +56,9 @@ import JCPrintPage from "./JC/JCPrintPage";
 import PublicReportPage from "./JC/ReportWorkflow/PublicReportPage";
 import ReportsBoard from "./JC/ReportWorkflow/ReportsBoard";
 import ChamberBreakdowns from "./JC/Breakdowns/ChamberBreakdowns";
+import AskLabBee from "./Assistant/AskLabBee";
+import AiCompare from "./Assistant/AiCompare";
+import QuotationSettings from "./Quote/QuotationSettings";
 import JCSettings from "./JC/JCSettings";
 import JobCardsInsights from "./JC/Dashboards/JobCardsInsights";
 import JCAllocation from "./JC/JCAllocation";
@@ -304,6 +307,30 @@ function App() {
             element={
               <ProtectedRoute>
                 <ChamberBreakdowns />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="ask_lab_bee"
+            element={
+              <ProtectedRoute>
+                <AskLabBee />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="ai_compare"
+            element={
+              <ProtectedRoute>
+                <AiCompare />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="quotation_settings"
+            element={
+              <ProtectedRoute>
+                <QuotationSettings />
               </ProtectedRoute>
             }
           />

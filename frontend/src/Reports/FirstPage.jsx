@@ -1,10 +1,14 @@
+import dayjs from "dayjs";
+import advancedFormat from "dayjs/plugin/advancedFormat";
 import {
   AlignmentType,
+  BorderStyle,
   ImageRun,
   OverlapType,
   Paragraph,
   RelativeHorizontalPosition,
   RelativeVerticalPosition,
+  Table,
   TableAnchorType,
   TextRun,
   TableCell,
@@ -62,15 +66,93 @@ const markedCell = (word, text, alignment, width, bottom) =>
     { width, widthType: WidthType.DXA, verticalAlign: VerticalAlign.TOP, margins: { top: 0, bottom } }
   );
 
-const issueDateBlock = (reportConfig) => [
-  createParagraph(`Draft Issue Date: ${reportConfig.originalReportIssueDate || "N/A"}`, {
+dayjs.extend(advancedFormat);
+const longDate = (d) => (d && dayjs(d).isValid() ? dayjs(d).format("Do MMM YYYY") : "");
+const dateLine = (text, after) =>
+  createParagraph(text, {
     alignment: AlignmentType.LEFT,
     bold: true,
     size: SIZE.issueDate,
     color: "000000",
     font: "Calibri",
-    // the gap between the date and the signatures
-    spacing: { before: 0, after: 600 },
+    spacing: { before: 0, after },
+  });
+
+// An amended report keeps its original issue date (the amendment's own date is in the table of
+// amendments under the signatures). Others: the draft date. 600: the gap above the signatures.
+const issueDateBlock = (reportConfig) => {
+  const a = reportConfig.amendment;
+  if (a) return [dateLine(`Original Issue Date: ${longDate(a.originalIssueDate) || "N/A"}`, 600)];
+  return [dateLine(`Draft Issue Date: ${reportConfig.originalReportIssueDate || "N/A"}`, 600)];
+};
+
+// The table of amendments under the signatures: SL No. / Amendment Date / Reason / Page No.
+// This amendment's date carries a white marker: the final puts in the day it is issued.
+const AMEND_COLS = [900, 2100, 5186, 1600];
+const AMEND_LINE = { style: BorderStyle.SINGLE, size: 4, color: "000000" };
+const amendCell = (children, width) =>
+  new TableCell({
+    width: { size: width, type: WidthType.DXA },
+    verticalAlign: VerticalAlign.CENTER,
+    margins: { top: 40, bottom: 40, left: 80, right: 80 },
+    children: [new Paragraph({ alignment: AlignmentType.CENTER, children })],
+  });
+const amendText = (text, bold = false) => new TextRun({ text: text || "", bold, size: 20, font: "Calibri", color: "000000" });
+const amendmentRows = (a) => [
+  new TableRow({
+    children: [
+      new TableCell({
+        columnSpan: 3,
+        width: { size: 9986, type: WidthType.DXA },
+        margins: { top: 200, bottom: 80, left: 0, right: 0 },
+        children: [new Paragraph({ children: [amendText(`This report is Amendment to the Test Report No: ${a.originalNumber}`, true)] })],
+      }),
+    ],
+  }),
+  new TableRow({
+    children: [
+      new TableCell({
+        columnSpan: 3,
+        width: { size: 9986, type: WidthType.DXA },
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
+        children: [
+          new Table({
+            width: { size: 9786, type: WidthType.DXA },
+            columnWidths: AMEND_COLS,
+            layout: TableLayoutType.FIXED,
+            borders: {
+              top: AMEND_LINE,
+              bottom: AMEND_LINE,
+              left: AMEND_LINE,
+              right: AMEND_LINE,
+              insideHorizontal: AMEND_LINE,
+              insideVertical: AMEND_LINE,
+            },
+            rows: [
+              new TableRow({
+                tableHeader: true,
+                cantSplit: true,
+                children: ["SL No.", "Amendment Date", "Reason for Amendment", "Page No."].map((h, i) => amendCell([amendText(h, true)], AMEND_COLS[i])),
+              }),
+              ...(a.rows || []).map(
+                (r) =>
+                  new TableRow({
+                    cantSplit: true,
+                    children: [
+                      amendCell([amendText(String(r.sl))], AMEND_COLS[0]),
+                      amendCell(r.current ? [marker("LBAMDATE"), amendText(longDate(new Date()))] : [amendText(longDate(r.date))], AMEND_COLS[1]),
+                      amendCell([amendText(r.reason)], AMEND_COLS[2]),
+                      amendCell([amendText(r.pages || "-")], AMEND_COLS[3]),
+                    ],
+                  })
+              ),
+            ],
+          }),
+          // a table cell ends with a paragraph
+          new Paragraph({ spacing: { before: 0, after: 0 }, children: [] }),
+        ],
+      }),
+    ],
   }),
 ];
 
@@ -260,6 +342,9 @@ export const createFirstPage = (comprehensiveData, reportConfig) => {
             markedCell("LBDESGAUTHORIZED", signer("authorized").designation, AlignmentType.CENTER, 3396, 40),
           ],
         }),
+
+        // An amended report: "This report is Amendment to ..." and the table of amendments
+        ...(reportConfig.amendment ? amendmentRows(reportConfig.amendment) : []),
       ],
       {
         // fixed widths across the text width (9986 twips): Word lays a floating table out

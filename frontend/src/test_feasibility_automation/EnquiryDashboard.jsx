@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import moment from "moment";
 import { useNavigate } from "react-router-dom";
@@ -44,6 +44,8 @@ import { serverBaseAddress } from "../Pages/APIPage";
 import DateRangeFilter from "../common/DateRangeFilter";
 import { MONTHS, QUOTE_STEPS, STAGES, lateness, periodDates, rupees } from "./rfqInboxHelpers";
 import { downloadEnquiriesExcel } from "./enquiryExport";
+import { UserContext } from "../Pages/UserContext";
+import AiUsageCard from "../Assistant/AiUsageCard";
 
 // Categorical slots in fixed order (validated palette): received, quoted, won
 const C = { received: "#2a78d6", quoted: "#eb6834", won: "#1baf7a", value: "#2a78d6" };
@@ -127,7 +129,7 @@ function QuoteSteps({ data, onOpen }) {
   return (
     <Grid container spacing={1}>
       {steps.map((s) => (
-        <Grid item xs={6} sm={4} md={2} key={s.key}>
+        <Grid item xs={6} sm={4} md={12 / QUOTE_STEPS.length} key={s.key}>
           <MuiTooltip title={`${s.hint}. Click to open these enquiries.`}>
             <Paper
               variant="outlined"
@@ -186,6 +188,7 @@ export default function EnquiryDashboard() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const { access } = useContext(UserContext);
 
   // The period as from / to dates (on the date received)
   const period = useMemo(() => periodDates({ year, month, range }), [year, month, range]);
@@ -238,7 +241,7 @@ export default function EnquiryDashboard() {
         ["Median hours: received → quote sent", k.median_hours_to_quote],
         ["Median days: quote → decision", k.median_days_to_decision],
         ["Follow-ups overdue (now)", data.now.followups_overdue],
-        ["Not taken for feasibility (now)", data.now.unassigned_feasibility],
+        ["Feasibility check not started (now)", data.now.unassigned_feasibility],
         ["Team unclear (now)", data.now.team_unclear],
         ["Not possible: items (future scope)", fs.items],
         ["Not possible: enquiries", fs.enquiries],
@@ -294,6 +297,9 @@ export default function EnquiryDashboard() {
           </MuiTooltip>
         </Box>
       </Box>
+
+      {/* Claude credits and cost: Administration only */}
+      {access?.isAdmin && <AiUsageCard />}
 
       {/* Filters: two per row on a phone, one row on a wide screen */}
       <Grid container spacing={1.5} alignItems="center" mb={2}>
@@ -382,9 +388,9 @@ export default function EnquiryDashboard() {
             </Grid>
             <Grid item xs={6} sm={4} md={3} lg={2}>
               <Tile
-                label="Not taken / team unclear (now)"
+                label="Not started / team unclear (now)"
                 value={`${data.now.unassigned_feasibility} / ${data.now.team_unclear}`}
-                hint="Enquiries nobody has taken for the feasibility check, and those whose team (TS1 / TS2) must be chosen"
+                hint="Enquiries nobody has started on for the feasibility check, and those whose team (TS1 / TS2) must be chosen"
                 onClick={() => openInbox("feasibility")}
               />
             </Grid>

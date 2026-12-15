@@ -1,10 +1,10 @@
-//Suggests test types for NABL scope lines with Claude. Suggestions are saved with
+//Suggests test types for NABL scope lines with the AI (intake/claudeClient.js). Suggestions are saved with
 //test_types_status = 'ai' for staff to check; lines staff have reviewed are never
 //changed.
 //
 //Env: CLAUDE_MASTERDATA_MODEL (default: CLAUDE_INTAKE_MODEL, then claude-sonnet-5-5)
 const { db } = require("../../db");
-const { getClient } = require("../intake/claudeClient");
+const { forFeature } = require("../intake/claudeClient");
 const { setScopeTestTypes } = require("./scopeTestTypes");
 
 const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => rows);
@@ -55,7 +55,7 @@ function outputSchema(codes) {
 }
 
 async function classifyBatch(lines, types, model) {
-  const response = await getClient().messages.create({
+  const response = await forFeature("scope_classifier").messages.create({
     model,
     max_tokens: 16000,
     system: [{ type: "text", text: `${SYSTEM_PROMPT}\n\n${catalogueText(types)}`, cache_control: { type: "ephemeral" } }],

@@ -31,6 +31,7 @@ import {
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import SettingsIcon from "@mui/icons-material/Settings";
+import EditNoteIcon from "@mui/icons-material/EditNote";
 import InsightsIcon from "@mui/icons-material/Insights";
 import CloseIcon from "@mui/icons-material/Close";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
@@ -41,6 +42,7 @@ import QrCode2Icon from "@mui/icons-material/QrCode2";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import { STAGE_COLORS, STAGE_TEXT, WAITS_TEXT, downloadIssueQr, dueText, errorText, fmt, loadWorkflowForTest, reportForRow } from "./reportWorkflow";
 import ReportSettingsDialog from "./ReportSettingsDialog";
+import { AmendOlderDialog } from "./Amendments";
 import ReportPanel from "./ReportPanel";
 import FinalReleaseBox from "./FinalReleaseBox";
 import TablePeriodFilter, { usePeriodFilter } from "../../common/TablePeriodFilter";
@@ -53,9 +55,44 @@ const byDue = (a, b) => {
   return x - y;
 };
 
+// The side panel's width (px): its left edge is dragged sideways, kept for next time
+const DRAWER_KEY = "lb-reports-drawer-width";
+const DRAWER_MIN = 480;
+const savedDrawerWidth = () => {
+  const v = Number(localStorage.getItem(DRAWER_KEY));
+  return v >= DRAWER_MIN ? v : 720;
+};
+
 // The side panel: the report's job card data, loaded fresh
 function ReportDrawer({ testDetailId, onClose, onChanged }) {
   const navigate = useNavigate();
+  const [width, setWidth] = useState(savedDrawerWidth);
+  const startResize = (e) => {
+    e.preventDefault();
+    let last = width;
+    const move = (ev) => {
+      const x = ev.touches ? ev.touches[0].clientX : ev.clientX;
+      last = Math.min(window.innerWidth - 40, Math.max(DRAWER_MIN, window.innerWidth - x));
+      setWidth(last);
+    };
+    const stop = () => {
+      try {
+        localStorage.setItem(DRAWER_KEY, String(Math.round(last)));
+      } catch {
+        // kept for this visit only
+      }
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", stop);
+      window.removeEventListener("touchmove", move);
+      window.removeEventListener("touchend", stop);
+    };
+    document.body.style.userSelect = "none";
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", stop);
+    window.addEventListener("touchmove", move);
+    window.addEventListener("touchend", stop);
+  };
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const load = useCallback(() => {
@@ -74,7 +111,28 @@ function ReportDrawer({ testDetailId, onClose, onChanged }) {
 
   const report = data ? reportForRow(data.reports, testDetailId, data.toPrepare) : null;
   return (
-    <Drawer anchor="right" open={!!testDetailId} onClose={onClose} PaperProps={{ sx: { width: { xs: "100%", md: 720 } } }}>
+    <Drawer anchor="right" open={!!testDetailId} onClose={onClose} PaperProps={{ sx: { width: { xs: "100%", md: width } } }}>
+      {/* drag the left edge sideways to make the panel wider or narrower */}
+      <Box
+        title="Drag sideways to resize"
+        onMouseDown={startResize}
+        onTouchStart={startResize}
+        onDoubleClick={() => {
+          setWidth(720);
+          localStorage.removeItem(DRAWER_KEY);
+        }}
+        sx={{
+          display: { xs: "none", md: "block" },
+          position: "absolute",
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 6,
+          cursor: "col-resize",
+          zIndex: 2,
+          "&:hover": { bgcolor: "primary.light" },
+        }}
+      />
       <Stack direction="row" alignItems="center" sx={{ p: 2, borderBottom: "1px solid #e3e8ee" }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography variant="h6" sx={{ fontWeight: 600 }} noWrap>
@@ -125,6 +183,12 @@ function ReportDrawer({ testDetailId, onClose, onChanged }) {
                 load();
                 onChanged();
               }}
+              // the report builder is on the job card page: it opens there with this report's window
+              onGenerateDraft={
+                data.jcId
+                  ? (r) => navigate("/jobcard_dashboard", { state: { openJcId: data.jcId, openReportFor: r.testDetailId } })
+                  : undefined
+              }
             />
           </>
         )}
@@ -186,6 +250,7 @@ function ReportRow({ r, tab, selected, onOpen, navigate }) {
       </TableCell>
       <TableCell>
         {r.reportNumber || "-"}
+        {r.amendingNo && <Chip size="small" color="warning" variant="outlined" label={`Amendment A${r.amendingNo}`} sx={{ ml: 1 }} />}
         {r.reportType && (
           <Typography variant="caption" color="text.secondary" component="div">
             {r.reportType}
@@ -284,6 +349,7 @@ export default function ReportsBoard() {
   const [page, setPage] = useState(0);
   const [perPage, setPerPage] = useState(25);
   const [settings, setSettings] = useState(false);
+  const [amendOlder, setAmendOlder] = useState(false);
   const pf = usePeriodFilter();
   const openId = parseInt(params.get("open")) || null;
 
@@ -314,7 +380,9 @@ export default function ReportsBoard() {
   const lists = useMemo(() => {
     // The date the period is about: the issue date (Issued), else when the report started
     const dateOf = (r, t) => (t === "issued" ? r.issueDate : r.startedAt || r.endDate || r.stageSince);
-    const inView = (r, t) => inPeriod(dateOf(r, t)) && matches([r.jcNumber, r.company, r.testName, r.reportNumber, r.ulrNumber, r.updatedBy]);
+    const inView = (r, t) =>
+      inPeriod(dateOf(r, t)) &&
+      matches([r.jcNumber, r.company, r.testName, r.reportNumber, r.ulrNumber, r.updatedBy, r.reportType, STAGE_TEXT[r.stage], WAITS_TEXT[r.waitsOn]]);
     const mine = all.filter((r) => r.waitingOnMe && r.stage !== "final_issued" && inView(r, "mine")).sort(byDue);
     const progress = all.filter((r) => ACTIVE.includes(r.stage) && inView(r, "progress")).sort(byDue);
     const issued = all
@@ -369,6 +437,13 @@ export default function ReportsBoard() {
             <Button variant="outlined" startIcon={<InsightsIcon />} onClick={() => navigate("/ts1_reports_insights")}>
               Dashboard
             </Button>
+          )}
+          {data?.me?.inReportsTeam && (
+            <Tooltip title="Amend an issued report, also one issued before Lab Bee (149-A1/...)">
+              <Button variant="outlined" color="warning" startIcon={<EditNoteIcon />} onClick={() => setAmendOlder(true)}>
+                Amend a report
+              </Button>
+            </Tooltip>
           )}
           <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setSettings(true)}>
             Settings
@@ -478,6 +553,27 @@ export default function ReportsBoard() {
             are set in Settings.
           </Alert>
         )}
+        {/* a search looks in the open tab only: say where else it found reports (e.g. a report
+            with the customer is not in My work) */}
+        {pf.search.trim() &&
+          (() => {
+            const others = [
+              ["mine", "My work"],
+              ["progress", "In progress"],
+              ["issued", "Issued"],
+            ].filter(([k]) => k !== tab && lists[k].length > 0);
+            if (!others.length) return null;
+            return (
+              <Alert severity={rows.length ? "info" : "warning"} sx={{ m: 1.5, alignItems: "center" }}>
+                {rows.length ? "Also found in" : `Nothing in ${tab === "mine" ? "My work" : tab === "progress" ? "In progress" : "Issued"} - found in`}{" "}
+                {others.map(([k, t]) => (
+                  <Button key={k} size="small" variant="outlined" sx={{ ml: 1 }} onClick={() => goTab(k)}>
+                    {t} ({lists[k].length})
+                  </Button>
+                ))}
+              </Alert>
+            );
+          })()}
         {loading && <LinearProgress />}
         {error && (
           <Alert severity="error" sx={{ m: 1.5 }}>
@@ -538,6 +634,16 @@ export default function ReportsBoard() {
       </Paper>
 
       <ReportDrawer testDetailId={openId} onClose={close} onChanged={load} />
+      <AmendOlderDialog
+        open={amendOlder}
+        onClose={() => setAmendOlder(false)}
+        onStarted={(testDetailId) => {
+          setAmendOlder(false);
+          setTab("progress");
+          setParams({ tab: "progress", open: String(testDetailId) });
+          load();
+        }}
+      />
       <ReportSettingsDialog
         open={settings}
         onClose={() => {

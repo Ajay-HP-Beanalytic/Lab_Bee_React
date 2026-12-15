@@ -459,6 +459,10 @@ feasibilityAPIs(app);
 const { intakeAPIs } = require("./FeasibilityAutomation/IntakeAPI");
 intakeAPIs(app);
 
+// Administration only: Claude usage / credits and the Claude vs local model comparison
+const { aiAdminAPIs } = require("./FeasibilityAutomation/AiAdminAPI");
+aiAdminAPIs(app);
+
 // Enquiry workflow notifications (bell + live "rfq_notification")
 const { initEnquiryNotifications } = require("./FeasibilityAutomation/enquiry/notify");
 initEnquiryNotifications(io, labbeeUsers);
@@ -485,6 +489,11 @@ testNameLinksAPIs(app);
 // Standards library (PDFs in Org Documents → Standards)
 const { standardsAPIs } = require("./FeasibilityAutomation/standards/StandardsAPI");
 standardsAPIs(app);
+
+// Ask Lab Bee (beta): chat with the local model on this server (Administration
+// only until the menu is given to others in Users & Access)
+const { assistantAPIs } = require("./assistant/AssistantAPI");
+assistantAPIs(app);
 
 //Backend connection to acess bea_marketing_APIs:
 const {

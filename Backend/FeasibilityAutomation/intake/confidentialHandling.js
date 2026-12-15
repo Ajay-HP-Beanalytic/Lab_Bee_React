@@ -104,6 +104,7 @@ const sendToAi = async (requestId, userId) => {
       await conn.commit();
       await workflow.refreshDepartments(requestId);
       await workflow.logEvent(requestId, "sent_to_ai", { userId, note: "Confidential email sent to the AI with staff approval" });
+      require("../enquiry/readQueue").readSoon(requestId); // released by staff: the tests may be read now
       return { requestId, mails: analysed.length, changes };
     } catch (err) {
       await conn.rollback();

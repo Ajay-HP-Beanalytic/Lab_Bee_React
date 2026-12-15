@@ -5,10 +5,12 @@ import {
   Box,
   Button,
   Chip,
+  FormControlLabel,
   IconButton,
   LinearProgress,
   Paper,
   Stack,
+  Switch,
   TextField,
   ToggleButton,
   ToggleButtonGroup,
@@ -21,10 +23,29 @@ import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import DeleteIcon from "@mui/icons-material/Delete";
 import DragIndicatorIcon from "@mui/icons-material/DragIndicator";
+import ExpandLessIcon from "@mui/icons-material/ExpandLess";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import UnfoldLessIcon from "@mui/icons-material/UnfoldLess";
+import UnfoldMoreIcon from "@mui/icons-material/UnfoldMore";
+import VerticalAlignTopIcon from "@mui/icons-material/VerticalAlignTop";
+import VerticalAlignBottomIcon from "@mui/icons-material/VerticalAlignBottom";
+import FormatAlignLeftIcon from "@mui/icons-material/FormatAlignLeft";
+import FormatAlignCenterIcon from "@mui/icons-material/FormatAlignCenter";
+import FormatAlignRightIcon from "@mui/icons-material/FormatAlignRight";
 import { toast } from "react-toastify";
 import { errorText } from "./reportWorkflow";
 import { PHASES, deletePhoto, listPhotos, photoThumb, preparePhoto, reorderPhotos, updatePhoto, uploadPhotos } from "./reportPhotos";
-import { FAMILIES, batchOfGroup, groupTitle, photoModeOf, placesOffered, placesShown, samplesOf } from "../../Reports/reportLayouts";
+import {
+  FAMILIES,
+  PAGE_BREAKS,
+  batchOfGroup,
+  groupTitle,
+  pageBreaksOf,
+  photoModeOf,
+  placesOffered,
+  placesShown,
+  samplesOf,
+} from "../../Reports/reportLayouts";
 import SectionCard from "../../components/ReportConfig/SectionCard";
 
 function Thumb({ id }) {
@@ -68,21 +89,109 @@ function SaveField({ value, label, onSave, placeholder, sx }) {
 
 const zoneId = (phase, group) => `${phase}@@${group ?? "*"}`;
 
+const toggleSx = { py: 0.25, px: 0.75, "& svg": { fontSize: 16 } };
+
+// Where a photo's label prints: above or below it, at the left, centre or right
+function LabelPosition({ place = "top", align = "center", onChange }) {
+  return (
+    <Stack direction="row" spacing={0.5} justifyContent="space-between">
+      <ToggleButtonGroup size="small" exclusive value={place} onChange={(e, v) => v && onChange({ labelPlace: v })}>
+        <ToggleButton value="top" sx={toggleSx} title="Label above the photo">
+          <VerticalAlignTopIcon />
+        </ToggleButton>
+        <ToggleButton value="bottom" sx={toggleSx} title="Label below the photo">
+          <VerticalAlignBottomIcon />
+        </ToggleButton>
+      </ToggleButtonGroup>
+      <ToggleButtonGroup size="small" exclusive value={align} onChange={(e, v) => v && onChange({ labelAlign: v })}>
+        <ToggleButton value="left" sx={toggleSx} title="At the left">
+          <FormatAlignLeftIcon />
+        </ToggleButton>
+        <ToggleButton value="center" sx={toggleSx} title="In the centre">
+          <FormatAlignCenterIcon />
+        </ToggleButton>
+        <ToggleButton value="right" sx={toggleSx} title="At the right">
+          <FormatAlignRightIcon />
+        </ToggleButton>
+      </ToggleButtonGroup>
+    </Stack>
+  );
+}
+
+// The label as it prints, in the photo's card
+const LabelLine = ({ p }) =>
+  p.label ? (
+    <Typography variant="caption" component="div" noWrap title={p.label} sx={{ fontWeight: 700, textAlign: p.labelAlign || "center", my: 0.25 }}>
+      {p.label}
+    </Typography>
+  ) : null;
+
+// Which sections / places are made small, kept for the browser session per report
+const useCollapsed = (testDetailId) => {
+  const key = `lb-photos-small-${testDetailId}`;
+  const [small, setSmall] = useState(() => {
+    try {
+      return new Set(JSON.parse(sessionStorage.getItem(key) || "[]"));
+    } catch {
+      return new Set();
+    }
+  });
+  const save = (next) => {
+    setSmall(next);
+    try {
+      sessionStorage.setItem(key, JSON.stringify([...next]));
+    } catch {
+      // not kept: only for this visit
+    }
+  };
+  const toggle = (k) => {
+    const next = new Set(small);
+    if (next.has(k)) next.delete(k);
+    else next.add(k);
+    save(next);
+  };
+  return { small, toggle, setAll: (keys) => save(new Set(keys)) };
+};
+
+// The label for the next photos added, and where labels print by default
+const LABEL_POS_KEY = "lb-photo-label-position";
+const savedLabelPos = () => {
+  try {
+    return { place: "top", align: "center", ...JSON.parse(localStorage.getItem(LABEL_POS_KEY) || "{}") };
+  } catch {
+    return { place: "top", align: "center" };
+  }
+};
+
 /**
  * The report's photos (Appendix A), kept on the server. Sample wise: each sample, batch or ESS
  * stage has its own places (Before / Setup / the axes for vibration / During / After, chosen with
  * the chips), printed under its heading. All together: the places once, with an optional group
- * per photo. Drag to order or to move a photo; each photo has a caption and a size (half width =
- * two per row, or full width).
+ * per photo. Drag to order or to move a photo; each photo has a label (e.g. its sample serial
+ * number, printed above or below it, left / centre / right), a caption and a size (half width =
+ * two per row, or full width). A label typed beside "Add photos" goes on every photo added there.
+ * Sections and places can be made small to keep the page short.
  */
 export default function PhotoManager({ testDetailId, content, onContent, onChanged }) {
   const [photos, setPhotos] = useState([]);
   const [busy, setBusy] = useState(null); // { done, total, text }
   const [notes, setNotes] = useState([]);
   const [newSample, setNewSample] = useState("");
+  const [uploadLabels, setUploadLabels] = useState({}); // zone id -> label for the next photos added there
+  const [labelPos, setLabelPos] = useState(savedLabelPos);
+  const { small, toggle, setAll } = useCollapsed(testDetailId);
   const mode = photoModeOf(content);
   const perTest = FAMILIES[content?.family]?.photoGroups === "test";
   const samples = samplesOf(content, photos);
+  const changeLabelPos = (patch) => {
+    const next = { ...labelPos, ...patch };
+    setLabelPos(next);
+    try {
+      localStorage.setItem(LABEL_POS_KEY, JSON.stringify(next));
+    } catch {
+      // kept for this visit only
+    }
+  };
 
   const load = useCallback(() => {
     if (!testDetailId) return;
@@ -117,7 +226,13 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
     try {
       if (prepared.length) {
         setBusy({ done: 0, total: prepared.length, text: "Uploading" });
-        await uploadPhotos(testDetailId, prepared, { phase, group: group || "" }, (done, total) => setBusy({ done, total, text: "Uploading" }));
+        const label = (uploadLabels[zoneId(phase, group)] || "").trim();
+        await uploadPhotos(
+          testDetailId,
+          prepared,
+          { phase, group: group || "", label, labelPlace: labelPos.place, labelAlign: labelPos.align },
+          (done, total) => setBusy({ done, total, text: "Uploading" })
+        );
         const shrunk = prepared.filter((p) => p.resized).length;
         toast.success(`${prepared.length} photo${prepared.length > 1 ? "s" : ""} added${shrunk ? ` (${shrunk} large ones made smaller)` : ""}`);
       }
@@ -228,14 +343,29 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
   // would lose what is being typed or dragged)
   const zoneView = (phase, title, group) => {
     const list = inZone(photos, phase, group);
+    const id = zoneId(phase, group);
+    const zoneSmall = small.has(`zone:${id}`);
     return (
       <Box key={phase} sx={{ mb: 1.5 }}>
         <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+          <IconButton size="small" onClick={() => toggle(`zone:${id}`)} title={zoneSmall ? "Show the photos" : "Hide the photos"} sx={{ ml: -0.5 }}>
+            {zoneSmall ? <ExpandMoreIcon fontSize="small" /> : <ExpandLessIcon fontSize="small" />}
+          </IconButton>
+          <Typography variant="subtitle2" sx={{ fontWeight: 600, cursor: "pointer" }} onClick={() => toggle(`zone:${id}`)}>
             {title}
           </Typography>
           <Chip size="small" label={list.length} sx={{ height: 18 }} />
           <Box sx={{ flex: 1 }} />
+          <Tooltip title="Printed with every photo you add here, e.g. a sample serial number. Each photo's label can be changed after.">
+            <TextField
+              size="small"
+              placeholder="Label for new photos, e.g. S/N 001"
+              value={uploadLabels[id] || ""}
+              onChange={(e) => setUploadLabels((l) => ({ ...l, [id]: e.target.value }))}
+              sx={{ width: 230 }}
+              InputProps={{ sx: { fontSize: 12, height: 30 } }}
+            />
+          </Tooltip>
           <Button size="small" component="label" startIcon={<AddPhotoAlternateIcon />} disabled={!!busy}>
             Add photos
             <input
@@ -252,7 +382,8 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
             />
           </Button>
         </Stack>
-        <Droppable droppableId={zoneId(phase, group)} direction="horizontal">
+        {!zoneSmall && (
+        <Droppable droppableId={id} direction="horizontal">
           {(drop, snap) => (
             <Box
               ref={drop.innerRef}
@@ -294,9 +425,13 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
                           <DeleteIcon fontSize="small" />
                         </IconButton>
                       </Stack>
+                      {p.labelPlace !== "bottom" && <LabelLine p={p} />}
                       <Thumb id={p.id} />
+                      {p.labelPlace === "bottom" && <LabelLine p={p} />}
                       <Stack spacing={0.75} sx={{ mt: 0.75 }}>
                         {group === null && <SaveField label="Group" value={p.group} placeholder="e.g. X-axis" onSave={(v) => save(p, { group: v })} />}
+                        <SaveField label="Label" value={p.label} placeholder="e.g. S/N 001" onSave={(v) => save(p, { label: v })} />
+                        {p.label && <LabelPosition place={p.labelPlace} align={p.labelAlign} onChange={(patch) => save(p, patch)} />}
                         <SaveField label="Caption" value={p.caption} onSave={(v) => save(p, { caption: v })} />
                         <ToggleButtonGroup size="small" exclusive fullWidth value={p.layout} onChange={(e, v) => v && save(p, { layout: v })}>
                           <ToggleButton value="half" sx={{ py: 0.25, fontSize: 11 }}>
@@ -315,6 +450,7 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
             </Box>
           )}
         </Droppable>
+        )}
       </Box>
     );
   };
@@ -356,6 +492,16 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
 
   const free = photos.filter((p) => !(p.group || "").trim());
 
+  // a small section shows how many photos it has, per place
+  const summaryOf = (group) => {
+    const own = group === null ? photos : photos.filter((p) => (p.group || "").trim() === group);
+    if (!own.length) return "no photos";
+    const per = PHASES.filter(([k]) => own.some((p) => p.phase === k)).map(([k, t]) => `${t.replace(/:$/, "")} ${own.filter((p) => p.phase === k).length}`);
+    return `${own.length} photo${own.length === 1 ? "" : "s"} · ${per.join(" · ")}`;
+  };
+  const sectionKeys = mode === "phase" ? ["sec:*"] : [...(free.length ? ["sec:"] : []), ...samples.map((s) => `sec:${s}`)];
+  const sectionCard = (key) => ({ collapsed: small.has(key), onToggle: () => toggle(key) });
+
   return (
     <Box>
       <SectionCard
@@ -387,6 +533,23 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
             </Button>
           </Stack>
         )}
+        <Stack direction="row" alignItems="center" flexWrap="wrap" useFlexGap spacing={1} sx={{ mt: 1.5 }}>
+          <Typography variant="caption" color="text.secondary">
+            Labels of new photos print:
+          </Typography>
+          <LabelPosition place={labelPos.place} align={labelPos.align} onChange={(patch) => changeLabelPos({ place: patch.labelPlace ?? labelPos.place, align: patch.labelAlign ?? labelPos.align })} />
+          <Box sx={{ flex: 1 }} />
+          {sectionKeys.length > 0 && (
+            <>
+              <Button size="small" startIcon={<UnfoldLessIcon />} onClick={() => setAll(sectionKeys)}>
+                Make all small
+              </Button>
+              <Button size="small" startIcon={<UnfoldMoreIcon />} onClick={() => setAll([])}>
+                Show all
+              </Button>
+            </>
+          )}
+        </Stack>
         {busy && (
           <Box sx={{ mt: 1 }}>
             <Typography variant="caption">
@@ -404,10 +567,53 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
         )}
       </SectionCard>
 
+      <SectionCard
+        title="Pages"
+        subtitle="Where new pages start. Switch one off when it leaves a big empty space: what follows then goes on the same page when it fits. (A page break left in the Word file goes with one Backspace before the heading after it.)"
+        summary={
+          Object.values(pageBreaksOf(content)).every(Boolean)
+            ? "all new pages on"
+            : `off: ${PAGE_BREAKS.filter(([k]) => !pageBreaksOf(content)[k]).map(([, l]) => l.replace(/^New page /, "")).join(", ")}`
+        }
+        {...sectionCard("sec:@pages")}
+      >
+        <Stack spacing={0.25}>
+          {PAGE_BREAKS.filter(([k]) => k !== "stages" || perTest || samples.some((s) => batchOfGroup(s) != null)).map(([k, label, help]) => (
+            <FormControlLabel
+              key={k}
+              control={
+                <Switch
+                  size="small"
+                  checked={pageBreaksOf(content)[k]}
+                  onChange={(e) => onContent({ pageBreaks: { ...(content?.pageBreaks || {}), [k]: e.target.checked } })}
+                />
+              }
+              label={
+                <Typography variant="body2">
+                  {label}{" "}
+                  <Typography component="span" variant="caption" color="text.secondary">
+                    - {help}
+                  </Typography>
+                </Typography>
+              }
+            />
+          ))}
+        </Stack>
+      </SectionCard>
+
       <DragDropContext onDragEnd={onDragEnd}>
-        {mode === "phase" && <SectionCard title="Photos (Appendix A)">{zones(null)}</SectionCard>}
+        {mode === "phase" && (
+          <SectionCard title="Photos (Appendix A)" summary={summaryOf(null)} {...sectionCard("sec:*")}>
+            {zones(null)}
+          </SectionCard>
+        )}
         {mode === "sample" && free.length > 0 && (
-          <SectionCard title="Not given to a sample" subtitle="Printed first, without a sample heading. Drag them to a sample below.">
+          <SectionCard
+            title="Not given to a sample"
+            subtitle="Printed first, without a sample heading. Drag them to a sample below."
+            summary={summaryOf("")}
+            {...sectionCard("sec:")}
+          >
             {zones("")}
           </SectionCard>
         )}
@@ -416,6 +622,8 @@ export default function PhotoManager({ testDetailId, content, onContent, onChang
           samples.map((s, i) => (
             <SectionCard
               key={s}
+              summary={summaryOf(s)}
+              {...sectionCard(`sec:${s}`)}
               title={
                 <SaveField
                   label={

@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect } from "react";
 import { EMIJCContext } from "./EMIJCContext";
 import { useForm } from "react-hook-form";
-import { Card, Grid } from "@mui/material";
+import { Box, Card, Grid, Typography } from "@mui/material";
 import _ from "lodash";
 import RenderComponents from "../functions/RenderComponents";
 import dayjs from "dayjs";
@@ -82,10 +82,12 @@ export default function EMIJCStepThree() {
 
   return (
     <>
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px" }}>
-        {/* <Typography variant="h5" sx={{ mb: "5px" }}>
-          Observation Forms
-        </Typography> */}
+      <Card sx={{ mt: 2, mb: 2 }}>
+        <Box sx={{ px: 2, pt: 2 }}>
+          <Typography variant="h6" sx={{ color: "#003366" }}>
+            JOB CARD STATUS
+          </Typography>
+        </Box>
 
         <Grid
           container

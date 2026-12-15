@@ -7,7 +7,8 @@
 // customer list until a person checks the details and saves them.
 
 const { db } = require("../../db");
-const { getClient } = require("../intake/claudeClient");
+const { forFeature } = require("../intake/claudeClient");
+const { isLocalAi } = require("../intake/localAi");
 const { fetchBundle } = require("../intake/intakeService");
 const { isInternal, FREE_MAIL_DOMAINS } = require("../intake/emailIntakeAgent");
 const workflow = require("./workflow");
@@ -16,7 +17,8 @@ const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 const MAX_EMAILS = 4; // the customer's latest mails on the enquiry
-const MAX_CHARS = 12000; // per mail; signatures are at the end, so the start is cut
+// per mail; signatures are at the end, so the start is cut (less for the local AI's smaller context)
+const maxChars = () => (isLocalAi() ? 6000 : 12000);
 
 const SYSTEM_PROMPT = `You read the emails a customer sent to BE Analytic Solutions (a test laboratory) and return the customer's company details for the customer list, as they would appear on a quotation.
 Take them from the letterhead, the email signature or the text. Copy them exactly as written; never invent, guess or complete a value. Leave a field empty ("") when it is not written.
@@ -115,7 +117,7 @@ async function customerMails(requestId) {
         console.warn(`[customer] mail ${m.id} not read from the mailbox (${err.message}); using the stored preview`);
       }
     }
-    if (body.length > MAX_CHARS) body = body.slice(-MAX_CHARS);
+    if (body.length > maxChars()) body = body.slice(-maxChars());
     texts.push(`Subject: ${m.subject || ""}\nFrom: ${m.from_name || ""} <${m.from_address || ""}>\nReceived: ${m.received_at}\n\n${body}`);
   }
   return texts;
@@ -145,7 +147,7 @@ async function readCompany(requestId, { by = null } = {}) {
   if (!mails.length && !known.length) throw fail(409, "No emails on this enquiry to read the company details from");
 
   const model = process.env.CLAUDE_QUOTE_MODEL || process.env.CLAUDE_INTAKE_MODEL || "claude-sonnet-5-5";
-  const response = await getClient().messages.create({
+  const response = await forFeature("customer_profile").messages.create({
     model,
     max_tokens: 2000,
     system: SYSTEM_PROMPT,
@@ -167,7 +169,7 @@ async function readCompany(requestId, { by = null } = {}) {
     gstin: clean(x.gstin, 20).toUpperCase(),
     company_id: await freeCode(clean(x.company_code, 20).toUpperCase().replace(/[^A-Z0-9]/g, "")),
   };
-  const suggestion = { fields, found_in: clean(x.found_in, 300), model, read_at: new Date().toISOString(), read_by: by };
+  const suggestion = { fields, found_in: clean(x.found_in, 300), model: response.model || model, read_at: new Date().toISOString(), read_by: by };
   await query("UPDATE feasibility_requests SET customer_suggestion = ? WHERE id = ?", [JSON.stringify(suggestion), requestId]);
   await workflow.logEvent(requestId, "customer_read", {
     userId: by,

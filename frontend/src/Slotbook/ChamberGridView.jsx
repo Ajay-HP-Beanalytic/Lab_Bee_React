@@ -77,7 +77,7 @@ function barStyle(ev, rangeStart, rangeMs) {
 // ── Component ──────────────────────────────────────────────────────────────────
 
 // resources : [{ id, title }]
-// events    : [{ id, title, fullTitle?, start, end, resourceId, remarks?, ... }]
+// events    : [{ id, title, fullTitle?, start, end, resourceId, remarks?, infoLines? (more tooltip lines), ... }]
 // onEventClick(event)
 // onSlotClick({ chamberId, date, endDate })
 export default function ChamberGridView({
@@ -482,10 +482,14 @@ export default function ChamberGridView({
       </Box>
 
       {/* ── Grid ─────────────────────────────────────────────────────────── */}
+      {/* Scrolls on its own both ways, so the header row (Chamber + dates) stays on top while
+          scrolling down the chambers and the chamber names stay on the left while scrolling across */}
       <Paper
         elevation={1}
         sx={{
-          overflowX: "auto",
+          overflow: "auto",
+          maxHeight: "calc(100vh - 230px)",
+          minHeight: 300,
           borderRadius: 2,
           cursor: dragState ? "crosshair" : "default",
         }}
@@ -493,7 +497,7 @@ export default function ChamberGridView({
         {/* Header */}
         {/* Rows are as wide as their content (minWidth 100%) so the frozen chamber column
             stays in view however far the dates are scrolled */}
-        <Box sx={{ display: "flex", position: "sticky", top: 0, zIndex: 4, width: "max-content", minWidth: "100%" }}>
+        <Box sx={{ display: "flex", position: "sticky", top: 0, zIndex: 4, width: "max-content", minWidth: "100%", ...HDR }}>
           <Box
             sx={{
               width: CHAMBER_COL_W,
@@ -591,6 +595,12 @@ export default function ChamberGridView({
                               Remarks: {ev.remarks}
                             </>
                           )}
+                          {(ev.infoLines || []).map((line) => (
+                            <span key={line}>
+                              <br />
+                              {line}
+                            </span>
+                          ))}
                         </Box>
                       }
                     >

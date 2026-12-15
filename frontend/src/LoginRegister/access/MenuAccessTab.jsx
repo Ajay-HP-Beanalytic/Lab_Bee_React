@@ -22,7 +22,7 @@ import {
 import SaveIcon from "@mui/icons-material/Save";
 import { toast } from "react-toastify";
 import { serverBaseAddress } from "../../Pages/APIPage";
-import { MENU_GROUPS, MENU_ITEMS } from "../../Pages/menuCatalog";
+import { ACCESS_ITEMS, MENU_GROUPS, MENU_ITEMS } from "../../Pages/menuCatalog";
 
 const errorOf = (err, fallback) => err?.response?.data?.error || err?.response?.data?.message || fallback;
 const keyOf = (type, id) => `${type}:${id}`;
@@ -116,7 +116,7 @@ export default function MenuAccessTab({ config, setConfig }) {
         <Table size="small" stickyHeader>
           <TableHead>
             <TableRow>
-              <TableCell sx={{ fontWeight: 700, minWidth: 200, bgcolor: "background.paper" }}>Menu item</TableCell>
+              <TableCell sx={{ fontWeight: 700, minWidth: 200, bgcolor: "background.paper" }}>Menu item / access</TableCell>
               {columns.map((c) => (
                 <TableCell key={c.id} align="center" sx={{ fontWeight: 700, minWidth: 96, bgcolor: "background.paper", lineHeight: 1.2 }}>
                   {c.name}
@@ -131,8 +131,10 @@ export default function MenuAccessTab({ config, setConfig }) {
           </TableHead>
           <TableBody>
             {MENU_GROUPS.map((g) => (
-              <GroupRows key={g.id} group={g} columns={columns} menusOf={menusOf} toggle={toggle} />
+              <GroupRows key={g.id} label={g.label} items={MENU_ITEMS.filter((i) => i.group === g.id)} columns={columns} menusOf={menusOf} toggle={toggle} />
             ))}
+            {/* not menu items: what else a department / role may see */}
+            <GroupRows label="Other access" items={ACCESS_ITEMS} columns={columns} menusOf={menusOf} toggle={toggle} />
           </TableBody>
         </Table>
       </TableContainer>
@@ -140,14 +142,13 @@ export default function MenuAccessTab({ config, setConfig }) {
   );
 }
 
-function GroupRows({ group, columns, menusOf, toggle }) {
-  const items = MENU_ITEMS.filter((i) => i.group === group.id);
+function GroupRows({ label, items, columns, menusOf, toggle }) {
   return (
     <>
       <TableRow>
         <TableCell colSpan={columns.length + 1} sx={{ bgcolor: "action.hover", py: 0.5 }}>
           <Typography variant="caption" fontWeight={700} color="primary" sx={{ textTransform: "uppercase", letterSpacing: "0.06em" }}>
-            {group.label}
+            {label}
           </Typography>
         </TableCell>
       </TableRow>
@@ -156,7 +157,13 @@ function GroupRows({ group, columns, menusOf, toggle }) {
           <TableCell>
             <Box display="flex" alignItems="center" gap={1}>
               <Box sx={{ color: "text.secondary", display: "flex", "& svg": { fontSize: 18 } }}>{item.icon}</Box>
-              {item.label}
+              {item.hint ? (
+                <Tooltip title={item.hint}>
+                  <span>{item.label}</span>
+                </Tooltip>
+              ) : (
+                item.label
+              )}
             </Box>
           </TableCell>
           {columns.map((c) => {

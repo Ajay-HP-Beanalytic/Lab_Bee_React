@@ -664,3 +664,20 @@ export const pageBreakParagraph = () => {
   p.lbPageBreak = true;
   return p;
 };
+
+/**
+ * The page breaks of a page's content moved into the paragraph after them (as its first run), so
+ * that in Word one Backspace before that heading takes the break out and the heading keeps its
+ * look. (Backspace before a paragraph after a break paragraph merges the two instead: the break
+ * stays, and once it is deleted too the heading has taken the break paragraph's 1 pt line.) A break
+ * before a table stays a paragraph of its own.
+ * @param {Array} children - a page section's paragraphs and tables
+ * @returns {Array}
+ */
+export const breaksIntoNextParagraph = (children) =>
+  children.filter((c, i) => {
+    const next = children[i + 1];
+    if (!c?.lbPageBreak || !(next instanceof Paragraph) || next.lbPageBreak) return true;
+    next.addRunToFront(new PageBreak());
+    return false;
+  });

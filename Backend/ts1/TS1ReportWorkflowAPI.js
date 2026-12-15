@@ -9,7 +9,7 @@ const { accessOf } = require("../access/accessControl");
 const storage = require("../services/fileStorageService");
 const { notify } = require("../FeasibilityAutomation/enquiry/notify");
 const QRCode = require("qrcode");
-const { finalizeReport } = require("./reportFinalize");
+const { finalizeReport, amendDraft } = require("./reportFinalize");
 
 // TS1 report workflow, report files, job card checklist and the final issue.
 //
@@ -181,6 +181,35 @@ async function ensureWorkflowTables() {
   await query("ALTER TABLE ts1_report_issues ADD COLUMN meta JSON").catch(
     ignoreDup,
   );
+  await query(`
+    CREATE TABLE IF NOT EXISTS ts1_report_amendments (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      workflow_id INT NOT NULL,
+      test_detail_id INT NOT NULL,
+      jc_number VARCHAR(255) NOT NULL,
+      amend_no INT NOT NULL,
+      report_number VARCHAR(255) NOT NULL,
+      original_number VARCHAR(255) NOT NULL,
+      original_issue_date DATE,
+      ulr_number VARCHAR(255),
+      report_type VARCHAR(20),
+      reason TEXT NOT NULL,
+      pages VARCHAR(255),
+      asked_by VARCHAR(20) NOT NULL DEFAULT 'customer',
+      status VARCHAR(12) NOT NULL DEFAULT 'open',
+      amendment_date DATE,
+      issue_id INT,
+      from_outside TINYINT(1) NOT NULL DEFAULT 0,
+      created_workflow TINYINT(1) NOT NULL DEFAULT 0,
+      previous_stage VARCHAR(30),
+      previous_number VARCHAR(255),
+      created_by VARCHAR(255),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_by VARCHAR(255),
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_amend_workflow (workflow_id),
+      INDEX idx_amend_jc (jc_number)
+    ) COMMENT='Amendments of issued TS1 reports (149-A1/...): reason, pages, the amended issue'`);
   await query(`
     CREATE TABLE IF NOT EXISTS ts1_report_files (
       id INT AUTO_INCREMENT PRIMARY KEY,
@@ -798,6 +827,9 @@ async function updatableDraft(testDetailId) {
   );
   // a Word version uploaded by hand (edited in Word) is never overwritten by a generated one
   if (!file || file.source !== "generated") return null;
+  // nor a version from before an amendment began (the one the issued final was made from)
+  const am = await openAmendmentOf(w);
+  if (am && dayjs(file.uploaded_at).isBefore(dayjs(am.created_at))) return null;
   // sent to the customer after this file was saved (both times from the database's clock)
   const [sent] = await query(
     "SELECT id FROM ts1_report_events WHERE workflow_id = ? AND action = 'draft_sent' AND done_at >= ? LIMIT 1",
@@ -914,7 +946,11 @@ async function noteDraft(req, data) {
   return noteDraftFor(await whoIs(req), data);
 }
 
-// What each action needs: the stages it starts from, where it goes, reviewer only, note needed
+// What each action needs: the stages it starts from, where it goes, reviewer only, note needed.
+// Once the draft has been with the customer (a report corrected after the customer asked for
+// changes), the team may record that the customer approved the corrected report straight away
+// (afterCustomerFrom).
+const AFTER_CUSTOMER_STAGES = ["prepared", "returned", "in_review", "reviewed"];
 const ACTIONS = {
   send_review: {
     from: ["prepared", "returned"],
@@ -934,20 +970,23 @@ const ACTIONS = {
     note: "Say what needs to change",
     label: "Returned with comments",
   },
+  // anyone may skip the review, giving the reason (kept in the history)
   skip_review: {
     from: ["prepared", "returned", "in_review"],
     to: "reviewed",
-    reviewer: true,
     note: "Give the reason for skipping the review",
     label: "Review skipped",
   },
   draft_sent: {
     from: ["reviewed", "draft_sent"],
+    // an amendment needs no review: the amended draft goes straight to the customer
+    amendFrom: ["prepared", "returned"],
     to: "draft_sent",
     label: "Draft sent to the customer",
   },
   customer_accepted: {
     from: ["draft_sent"],
+    afterCustomerFrom: AFTER_CUSTOMER_STAGES,
     to: "accepted",
     label: "Customer accepted the draft",
   },
@@ -979,9 +1018,17 @@ async function doAction(req) {
   if (!spec) throw fail(400, "Unknown action");
   const w = await workflowRow(id);
   if (!w) throw fail(404, "Generate or upload the report first");
+  // the draft went to the customer before: this version is a correction they asked for
+  const afterCustomer = !!w.draft_sent_at;
   if (spec.reviewer) needReviewer(me);
+  const amending = spec.amendFrom ? !!(await openAmendmentOf(w)) : false;
+  const from = [
+    ...spec.from,
+    ...(afterCustomer ? spec.afterCustomerFrom || [] : []),
+    ...(amending ? spec.amendFrom : []),
+  ];
   // Administration may do any step at any stage (kept in the history as an override)
-  const override = !spec.from.includes(w.stage);
+  const override = !from.includes(w.stage);
   if (override && !me.isAdmin) {
     throw fail(
       409,
@@ -1072,10 +1119,18 @@ async function doAction(req) {
       sender: me.name,
       testDetailId: w.test_detail_id,
     });
+  } else if (action === "skip_review" && !me.isReviewer) {
+    // skipped by someone other than a reviewer: the reviewers hear it (it may have been waiting for them)
+    await tell({
+      userIds: await reviewerIds(),
+      message: `Review skipped by ${me.name}: ${reportTitle(w)}${said}`,
+      sender: me.name,
+      testDetailId: w.test_detail_id,
+    });
   } else if (action === "approve" || action === "skip_review") {
     await tell({
       departments: settings.reportsTeam,
-      message: `Report ${action === "approve" ? "reviewed" : "review skipped"} - send the draft to the customer: ${reportTitle(w)}`,
+      message: `Report ${action === "approve" ? "reviewed" : "review skipped"} - send the ${afterCustomer ? "corrected " : ""}draft to the customer: ${reportTitle(w)}`,
       sender: me.name,
       testDetailId: w.test_detail_id,
     });
@@ -1245,10 +1300,10 @@ async function uploadFile(req) {
   const id = parseInt(req.params.testDetailId);
   const b = req.body || {};
   const kind = KINDS[b.kind] ? b.kind : "draft";
-  const buf = req.file?.buffer;
-  if (!buf?.length) throw fail(400, "The file did not arrive");
-  const isWord = buf.subarray(0, 2).toString() === "PK";
-  const isPdf = buf.subarray(0, 5).toString() === "%PDF-";
+  const upBuf = req.file?.buffer;
+  if (!upBuf?.length) throw fail(400, "The file did not arrive");
+  const isWord = upBuf.subarray(0, 2).toString() === "PK";
+  const isPdf = upBuf.subarray(0, 5).toString() === "%PDF-";
   if (kind !== "final_pdf" && !isWord)
     throw fail(400, "Upload the report as a Word (.docx) file");
   if (kind === "final_pdf" && !isPdf)
@@ -1297,6 +1352,20 @@ async function uploadFile(req) {
   }
 
   const ext = kind === "final_pdf" ? "pdf" : "docx";
+  // A Word version uploaded while the report is being amended: its page 1 and header are set for
+  // the amendment (number, original issue date, table of amendments) - the builder's drafts have them
+  let buf = upBuf;
+  let amendWarnings = [];
+  const amending = kind === "draft" && b.source !== "generated" ? await openAmendmentOf(w) : null;
+  if (amending) {
+    try {
+      const made = await amendDraft(buf, await amendmentPrint(w, amending, new Date()));
+      buf = made.buffer;
+      amendWarnings = made.warnings;
+    } catch (err) {
+      amendWarnings = [`The amendment details could not be put in this file (${err.message}) - check page 1 by hand`];
+    }
+  }
   // "Generate the draft" without a new version: the latest draft file is replaced (same version)
   if (kind === "draft" && b.source === "generated" && truthy(b.replace)) {
     const same = await updatableDraft(id);
@@ -1366,6 +1435,7 @@ async function uploadFile(req) {
     fileId: res.insertId,
     version: saved.version,
     stage: (await workflowRow(id)).stage,
+    amendWarnings,
   };
   if (kind === "final_pdf" && truthy(b.issueNow)) {
     out.issued = await issueFromFile(me, res.insertId, { reason: b.reason });
@@ -1432,10 +1502,12 @@ async function numbersOf(w) {
     "SELECT report_number, report_type, ulr_number, test_code, chambers FROM ts1_report_register WHERE test_detail_id = ? ORDER BY version DESC LIMIT 1",
     [w.test_detail_id],
   );
+  // an amendment: its own number (149-A1/...), and the ULR and type of the report it amends
+  const am = await openAmendmentOf(w);
   return {
-    reportNumber: w.report_number || reg?.report_number || null,
-    reportType: w.report_type || reg?.report_type || null,
-    ulrNumber: reg?.ulr_number || null,
+    reportNumber: am?.report_number || w.report_number || reg?.report_number || null,
+    reportType: am?.report_type || w.report_type || reg?.report_type || null,
+    ulrNumber: am ? am.ulr_number || null : reg?.ulr_number || null,
     testCode: reg?.test_code || null,
     chambers: parseJson(reg?.chambers, []),
   };
@@ -1482,10 +1554,13 @@ async function makeFinal(req) {
       400,
       "The report number is not known. Generate the draft with its report number first.",
     );
+  // An amendment keeps the ULR of the report it amends
+  const am = await openAmendmentOf(w);
   // A draft may go out without its ULR; the final NABL report must have it (typed in now if
   // the draft had none)
-  const ulrNumber =
-    nums.reportType === "NABL"
+  const ulrNumber = am
+    ? nums.ulrNumber || ""
+    : nums.reportType === "NABL"
       ? String(b.ulrNumber || "").trim().slice(0, 255) || nums.ulrNumber || ""
       : nums.ulrNumber || "";
   if (nums.reportType === "NABL" && !ulrNumber)
@@ -1542,6 +1617,7 @@ async function makeFinal(req) {
       nablMark,
       docControl: (await getSettings()).docControl,
       ulrNumber: nums.reportType === "NABL" ? ulrNumber : "",
+      amendment: am ? await amendmentPrint(w, am, issueDate) : null,
     });
   } catch (err) {
     console.error("[final report] could not finalize:", err.message);
@@ -1571,6 +1647,7 @@ async function makeFinal(req) {
     fromFileId: src.id,
     from,
     signers: signers.map(({ image, ...s2 }) => ({ ...s2, signed: !!image })),
+    amendment: am ? { id: am.id, no: am.amend_no } : null,
   };
   const res = await query(
     `INSERT INTO ts1_report_files (workflow_id, test_detail_id, jc_number, kind, version, source, file_name, file_path, size, sha256, note, meta, uploaded_by, uploaded_by_id)
@@ -1595,7 +1672,7 @@ async function makeFinal(req) {
     "final_word",
     w.stage,
     w.stage,
-    `Final Word v${saved.version} made from ${from}`,
+    `${am ? `Amended (A${am.amend_no}) final` : "Final"} Word v${saved.version} made from ${from}`,
     me,
   );
   return {
@@ -1622,8 +1699,10 @@ async function issueFromFile(me, fileId, { reason } = {}) {
   );
   const meta = parseJson(word?.meta, {});
   const nums = await numbersOf(w);
+  // an amendment is issued under its own number (149-A1/...), with the ULR of the report it amends
+  const am = await openAmendmentOf(w);
   const reportNumber = String(
-    meta.reportNumber || nums.reportNumber || "",
+    (am ? am.report_number : meta.reportNumber) || nums.reportNumber || "",
   ).trim();
   if (!reportNumber)
     throw fail(
@@ -1633,13 +1712,19 @@ async function issueFromFile(me, fileId, { reason } = {}) {
   const reportType = ["NABL", "NON-NABL"].includes(meta.reportType)
     ? meta.reportType
     : nums.reportType;
-  const ulr = String(meta.ulrNumber || nums.ulrNumber || "").trim();
+  const ulr = String(
+    (am ? am.ulr_number : meta.ulrNumber) || nums.ulrNumber || "",
+  ).trim();
   if (reportType === "NABL" && !ulr)
     throw fail(
       400,
       "The ULR number is not known. Make the final in Lab Bee first.",
     );
-  const why = String(reason || meta.reason || "")
+  const why = (
+    am
+      ? `Amendment A${am.amend_no}: ${am.reason}`
+      : String(reason || meta.reason || "")
+  )
     .trim()
     .slice(0, 2000);
   if (w.stage === "final_issued" && !why)
@@ -1707,6 +1792,11 @@ async function issueFromFile(me, fileId, { reason } = {}) {
       issueId,
       f.id,
     ]);
+    if (am)
+      await conn.query(
+        "UPDATE ts1_report_amendments SET status = 'issued', issue_id = ?, amendment_date = ?, updated_by = ? WHERE id = ?",
+        [issueId, issueDate, me.name, am.id],
+      );
     await conn.query(
       `UPDATE ts1_report_workflow SET stage = 'final_issued', stage_since = NOW(), final_issue_id = ?, report_number = ?, report_type = ?,
          final_sent_at = NULL, final_sent_by = NULL, updated_by = ? WHERE id = ?`,
@@ -1735,10 +1825,15 @@ async function issueFromFile(me, fileId, { reason } = {}) {
     );
     await logEvent(
       w,
-      v > 1 ? "reissued" : "final_issued",
+      am ? "amended" : v > 1 ? "reissued" : "final_issued",
       w.stage,
       "final_issued",
-      [`Final issue ${v} - customer link made`, why]
+      [
+        am
+          ? `Amended report ${reportNumber} issued (issue ${v}) - the customer link now opens it`
+          : `Final issue ${v} - customer link made`,
+        am ? am.reason : why,
+      ]
         .filter(Boolean)
         .join(" - "),
       me,
@@ -1759,6 +1854,419 @@ async function issueFile(req) {
   return issueFromFile(me, parseInt(req.params.fileId), {
     reason: req.body?.reason,
   });
+}
+
+// ---- Amendments -------------------------------------------------------------------------------
+//
+// A final report the customer (or the lab) wants changed is issued again as an amendment: the
+// same report number with -A1, -A2 ... after its serial (149/2611/HT/MISTRAL ->
+// 149-A1/2611/HT/MISTRAL) and the same ULR number. No review: the amended draft goes to the
+// customer, and once they approve it the amended final is made and issued in place of the earlier
+// one (the same customer link and QR code then open it). Page 1 keeps the original issue date
+// and adds the amendment issue date and the table of amendments. A report issued before Lab Bee
+// (or outside it) is amended too: the team types its number, issue date and ULR.
+
+const ASKED_BY = { customer: "Customer", lab: "Laboratory" };
+const clip = (v, n) =>
+  String(v ?? "")
+    .trim()
+    .slice(0, n);
+const ymd = (d) => (d && dayjs(d).isValid() ? dayjs(d).format("YYYY-MM-DD") : null);
+
+/** 149/2611/HT/MISTRAL and 1 -> 149-A1/2611/HT/MISTRAL (an -A<n> already there is replaced) */
+function amendedNumber(original, n) {
+  const base = String(original || "")
+    .trim()
+    .replace(/-A\d+(?=\/|$)/i, "");
+  const at = base.indexOf("/");
+  return at > 0 ? `${base.slice(0, at)}-A${n}${base.slice(at)}` : `${base}-A${n}`;
+}
+
+// A report's amendments, oldest first (cancelled ones left out)
+const amendmentsOf = (workflowId) =>
+  query(
+    "SELECT * FROM ts1_report_amendments WHERE workflow_id = ? AND status <> 'cancelled' ORDER BY amend_no, id",
+    [workflowId],
+  );
+// The amendment being made (one at a time)
+async function openAmendmentOf(w) {
+  if (!w) return null;
+  const [am] = await query(
+    "SELECT * FROM ts1_report_amendments WHERE workflow_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
+    [w.id],
+  );
+  return am || null;
+}
+const amendmentOut = (a) => ({
+  id: a.id,
+  no: a.amend_no,
+  reportNumber: a.report_number,
+  originalNumber: a.original_number,
+  originalIssueDate: ymd(a.original_issue_date),
+  ulrNumber: a.ulr_number || null,
+  reportType: a.report_type,
+  reason: a.reason,
+  pages: a.pages || "",
+  askedBy: a.asked_by,
+  status: a.status,
+  amendmentDate: ymd(a.amendment_date),
+  issueId: a.issue_id || null,
+  fromOutside: !!a.from_outside,
+  previousNumber: a.previous_number || null,
+  createdBy: a.created_by,
+  createdAt: a.created_at,
+});
+
+// The amendment table printed on page 1: the amendments issued so far and this one
+async function amendmentRows(w, am) {
+  return (await amendmentsOf(w.id))
+    .filter((a) => a.status === "issued" || a.id === am.id)
+    .map((a) => ({
+      sl: a.amend_no,
+      date: a.id === am.id ? null : ymd(a.amendment_date),
+      reason: a.reason,
+      pages: a.pages || "",
+      current: a.id === am.id,
+    }));
+}
+
+// What the report builder needs to print an amended draft (null: not being amended)
+async function amendmentForBuilder(testDetailId) {
+  const w = await workflowRow(testDetailId);
+  const am = await openAmendmentOf(w);
+  if (!am) return null;
+  return { ...amendmentOut(am), rows: await amendmentRows(w, am) };
+}
+
+// What reportFinalize writes on page 1 of the amended final
+async function amendmentPrint(w, am, issueDate) {
+  return {
+    reportNumber: am.report_number,
+    originalNumber: am.original_number,
+    originalIssueDateText: am.original_issue_date ? longDate(am.original_issue_date) : "",
+    rows: (await amendmentRows(w, am)).map((r) => ({
+      ...r,
+      dateText: r.current ? longDate(issueDate) : r.date ? longDate(r.date) : "",
+    })),
+  };
+}
+
+// The report a test row belongs to (its own, or an ESS / batch report it is part of)
+async function reportOfTest(testDetailId) {
+  return (
+    (await workflowRow(testDetailId)) ||
+    (
+      await query("SELECT * FROM ts1_report_workflow WHERE JSON_CONTAINS(test_ids, ?) LIMIT 1", [
+        JSON.stringify(testDetailId),
+      ])
+    )[0] ||
+    null
+  );
+}
+
+// The report number on the report's test rows (kept in the job card's history)
+async function setTestNumbers(w, number, me, conn = null) {
+  const run = conn ? (s, p) => conn.query(s, p).then(([r]) => r) : query;
+  for (const tid of testIdsOf(w)) {
+    const [t] = await run("SELECT reportNumber FROM tests_details WHERE id = ?", [tid]);
+    if (!t || String(t.reportNumber || "") === String(number || "")) continue;
+    await run("UPDATE tests_details SET reportNumber = ? WHERE id = ?", [number || null, tid]);
+    await run(
+      `INSERT INTO ts1_job_card_audit_trail (table_name, record_id, jc_number, field_name, action_type, old_value, new_value, changed_by, user_role, user_department)
+       VALUES ('tests_details', ?, ?, 'reportNumber', 'UPDATE', ?, ?, ?, ?, ?)`,
+      [tid, w.jc_number, t.reportNumber || null, number || null, me.name, me.access.role, me.access.department],
+    );
+  }
+}
+
+// The amended draft made from the report's last draft when an amendment starts: the team edits it
+// in Word (download, change, upload) or generates the draft again in the report builder
+async function makeAmendedDraft(w, am, me) {
+  const [src] = await query(
+    "SELECT * FROM ts1_report_files WHERE workflow_id = ? AND kind = 'draft' ORDER BY version DESC, id DESC LIMIT 1",
+    [w.id],
+  );
+  if (!src) return null;
+  let made;
+  try {
+    made = await amendDraft(await fs.readFile(fullOf(src.file_path)), await amendmentPrint(w, am, new Date()));
+  } catch (err) {
+    return { error: `The amended draft could not be made from Word version ${src.version} (${err.message})` };
+  }
+  const name = `${safe(am.report_number).replace(/_+/g, "_")}_DRAFT.docx`;
+  const saved = await saveFile(w, "draft", made.buffer, name, "docx");
+  const note = `Amended draft A${am.amend_no}, made from version ${src.version}`;
+  const res = await query(
+    `INSERT INTO ts1_report_files (workflow_id, test_detail_id, jc_number, kind, version, source, file_name, file_path, size, sha256, note, uploaded_by, uploaded_by_id)
+     VALUES (?, ?, ?, 'draft', ?, 'amended', ?, ?, ?, ?, ?, ?, ?)`,
+    [w.id, w.test_detail_id, w.jc_number, saved.version, name, saved.rel, made.buffer.length, sha256(made.buffer), note, me.name, me.id],
+  );
+  await query("UPDATE ts1_report_workflow SET draft_version = draft_version + 1 WHERE id = ?", [w.id]);
+  await logEvent(w, "draft", "prepared", "prepared", `${note} (version ${saved.version})`, me);
+  return { fileId: res.insertId, version: saved.version, warnings: made.warnings };
+}
+
+const needReportsTeam = (me) => {
+  if (!me.inReportsTeam) throw fail(403, "Only the reports team can amend a report");
+};
+
+/**
+ * Start an amendment of a test's report. For a final issued in Lab Bee the numbers come from
+ * the issue; for a report issued before / outside Lab Bee the body gives them:
+ * { reason, pages, askedBy, originalNumber, originalIssueDate, reportType, ulrNumber, amendNo }
+ */
+async function startAmendment(req) {
+  const me = await whoIs(req);
+  needReportsTeam(me);
+  const id = parseInt(req.params.testDetailId);
+  const b = req.body || {};
+  const reason = clip(b.reason, 2000);
+  if (!reason) throw fail(400, "Give the reason for the amendment");
+  const pages = clip(b.pages, 255) || null;
+  const askedBy = ASKED_BY[b.askedBy] ? b.askedBy : "customer";
+  const [test] = await query("SELECT id, jc_number, testName FROM tests_details WHERE id = ?", [id]);
+  if (!test) throw fail(404, "This test is not saved yet. Save the job card first.");
+
+  let w = await reportOfTest(id);
+  if (w && (await openAmendmentOf(w))) throw fail(409, "This report is already being amended");
+  const earlier = w ? await amendmentsOf(w.id) : [];
+  const issues = w
+    ? await query(
+        "SELECT * FROM ts1_report_issues WHERE workflow_id = ? AND status <> 'preparing' ORDER BY version, id",
+        [w.id],
+      )
+    : [];
+  const valid = issues.filter((i) => i.status === "valid").pop();
+
+  let original;
+  if (valid) {
+    // issued in Lab Bee: the first issue's number and date, the current issue's ULR and type
+    if (w.stage !== "final_issued")
+      throw fail(409, `The report is "${STAGES[w.stage] || w.stage}": only an issued final report can be amended`);
+    original = {
+      number: earlier[0]?.original_number || issues[0].report_number,
+      issueDate: ymd(earlier[0]?.original_issue_date || issues[0].issue_date),
+      ulr: valid.ulr_number || null,
+      type: valid.report_type || w.report_type || null,
+      outside: false,
+    };
+  } else {
+    if (issues.length)
+      throw fail(409, "The final of this report was withdrawn: prepare the report again instead of amending it");
+    // issued before Lab Bee (or outside it): the team gives the numbers
+    const type = ["NABL", "NON-NABL"].includes(b.reportType) ? b.reportType : null;
+    original = {
+      number: clip(b.originalNumber, 255),
+      issueDate: ymd(b.originalIssueDate),
+      ulr: clip(b.ulrNumber, 255) || null,
+      type,
+      outside: true,
+    };
+    if (!original.number) throw fail(400, "Type the number of the report being amended");
+    if (/-A\d+(\/|$)/i.test(original.number) && !b.amendNo)
+      throw fail(400, "Type the original report number (without -A1), and which amendment this is");
+    if (!original.issueDate) throw fail(400, "Give the original issue date of the report");
+    if (!type) throw fail(400, "Pick the report type (NABL / NON-NABL)");
+    if (type === "NABL" && !original.ulr) throw fail(400, "Type the ULR number of the NABL report");
+  }
+  // the next number: after the amendments made in Lab Bee, or the one the team says (amendments
+  // made before Lab Bee)
+  const no = Math.max(
+    1 + Math.max(0, ...earlier.map((a) => a.amend_no)),
+    original.outside ? Math.min(Math.max(parseInt(b.amendNo) || 1, 1), 99) : 1,
+  );
+  const number = amendedNumber(original.number, no).slice(0, 255);
+
+  const conn = await db.promise().getConnection();
+  let created = false;
+  try {
+    await conn.beginTransaction();
+    if (!w) {
+      await conn.query(
+        `INSERT INTO ts1_report_workflow (test_detail_id, jc_number, test_ids, test_name, stage, stage_since, report_number, report_type, draft_version, updated_by)
+         VALUES (?, ?, ?, ?, 'prepared', NOW(), ?, ?, 0, ?)`,
+        [id, test.jc_number, JSON.stringify([id]), test.testName || null, number, original.type, me.name],
+      );
+      w = await workflowRow(id, conn);
+      created = true;
+    }
+    await conn.query(
+      `INSERT INTO ts1_report_amendments (workflow_id, test_detail_id, jc_number, amend_no, report_number, original_number, original_issue_date,
+         ulr_number, report_type, reason, pages, asked_by, from_outside, created_workflow, previous_stage, previous_number, created_by, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        w.id,
+        w.test_detail_id,
+        w.jc_number,
+        no,
+        number,
+        original.number,
+        original.issueDate,
+        original.ulr,
+        original.type,
+        reason,
+        pages,
+        askedBy,
+        original.outside ? 1 : 0,
+        created ? 1 : 0,
+        created ? null : w.stage,
+        created ? null : w.report_number,
+        me.name,
+        me.name,
+      ],
+    );
+    // back to "Prepared" under the new number; the review and customer answers of the earlier
+    // round are cleared (they stay in the history)
+    await conn.query(
+      `UPDATE ts1_report_workflow SET stage = 'prepared', stage_since = NOW(), report_number = ?, report_type = COALESCE(?, report_type),
+         review_requested_from = NULL, reviewed_by = NULL, reviewed_at = NULL, review_skipped = 0, review_note = NULL,
+         draft_sent_by = NULL, draft_sent_at = NULL, customer_note = NULL, customer_response_at = NULL, updated_by = ? WHERE id = ?`,
+      [number, original.type, me.name, w.id],
+    );
+    await logEvent(
+      w,
+      "amend_started",
+      created ? null : w.stage,
+      "prepared",
+      `Amendment A${no}: ${number} (amends ${original.number}) - ${reason}`,
+      me,
+      conn,
+    );
+    await setTestNumbers(w, number, me, conn);
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  const am = await openAmendmentOf(w);
+  const draft = original.outside ? null : await makeAmendedDraft(await workflowRow(w.test_detail_id), am, me);
+  return { testDetailId: w.test_detail_id, amendment: amendmentOut(am), draft };
+}
+
+// The reason / pages / who asked, while the amendment is being made
+async function updateAmendment(req) {
+  const me = await whoIs(req);
+  needReportsTeam(me);
+  const w = await reportOfTest(parseInt(req.params.testDetailId));
+  const am = await openAmendmentOf(w);
+  if (!am) throw fail(404, "This report is not being amended");
+  const b = req.body || {};
+  const reason = b.reason === undefined ? am.reason : clip(b.reason, 2000);
+  if (!reason) throw fail(400, "Give the reason for the amendment");
+  await query("UPDATE ts1_report_amendments SET reason = ?, pages = ?, asked_by = ?, updated_by = ? WHERE id = ?", [
+    reason,
+    b.pages === undefined ? am.pages : clip(b.pages, 255) || null,
+    ASKED_BY[b.askedBy] ? b.askedBy : am.asked_by,
+    me.name,
+    am.id,
+  ]);
+  return { amendment: amendmentOut(await openAmendmentOf(w)) };
+}
+
+// Stop an amendment before it is issued: the report goes back to the final it was
+async function cancelAmendment(req) {
+  const me = await whoIs(req);
+  needReportsTeam(me);
+  const w = await reportOfTest(parseInt(req.params.testDetailId));
+  const am = await openAmendmentOf(w);
+  if (!am) throw fail(404, "This report is not being amended");
+  const why = clip(req.body?.reason, 1000);
+  if (am.created_workflow) {
+    // the report was made for this amendment (issued before Lab Bee): it goes away again, unless
+    // Word versions were saved for it
+    const [{ n }] = await query("SELECT COUNT(*) AS n FROM ts1_report_files WHERE workflow_id = ?", [w.id]);
+    if (n)
+      throw fail(
+        409,
+        "Word versions were saved for this amendment, so it can't simply be cancelled. Ask Admin to delete the report.",
+      );
+    const conn = await db.promise().getConnection();
+    try {
+      await conn.beginTransaction();
+      await setTestNumbers(w, am.original_number, me, conn);
+      await conn.query("DELETE FROM ts1_report_amendments WHERE workflow_id = ?", [w.id]);
+      await conn.query("DELETE FROM ts1_report_events WHERE workflow_id = ?", [w.id]);
+      await conn.query("DELETE FROM ts1_report_workflow WHERE id = ?", [w.id]);
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+    return { cancelled: true, removed: true };
+  }
+  const stage = am.previous_stage || "final_issued";
+  const conn = await db.promise().getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query("UPDATE ts1_report_amendments SET status = 'cancelled', updated_by = ? WHERE id = ?", [
+      me.name,
+      am.id,
+    ]);
+    await conn.query(
+      "UPDATE ts1_report_workflow SET stage = ?, stage_since = NOW(), report_number = ?, updated_by = ? WHERE id = ?",
+      [stage, am.previous_number || am.original_number, me.name, w.id],
+    );
+    await logEvent(w, "amend_cancelled", w.stage, stage, [`Amendment A${am.amend_no} cancelled`, why].filter(Boolean).join(" - "), me, conn);
+    await setTestNumbers(w, am.previous_number || am.original_number, me, conn);
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  return { cancelled: true, stage };
+}
+
+// "Amend an older report": a job card's tests and their reports, to pick the one to amend
+async function amendOptions(req) {
+  const me = await whoIs(req);
+  needReportsTeam(me);
+  const jcNumber = clip(req.query.jcNumber, 255);
+  if (!jcNumber) throw fail(400, "Type the job card number");
+  const [jc] = await query("SELECT jc_number, company_name FROM bea_jobcards WHERE jc_number = ?", [jcNumber]);
+  if (!jc) throw fail(404, `Job card ${jcNumber} is not in Lab Bee`);
+  const tests = await query(
+    "SELECT id, testName, reportNumber, reportStatus, endDate FROM tests_details WHERE jc_number = ? ORDER BY COALESCE(row_order, id), id",
+    [jcNumber],
+  ).catch(() =>
+    query("SELECT id, testName, reportNumber, reportStatus, endDate FROM tests_details WHERE jc_number = ? ORDER BY id", [jcNumber]),
+  );
+  const flows = await query("SELECT * FROM ts1_report_workflow WHERE jc_number = ?", [jcNumber]);
+  const issued = await query("SELECT workflow_id, status FROM ts1_report_issues WHERE jc_number = ? AND status <> 'preparing'", [
+    jcNumber,
+  ]);
+  const open = await query("SELECT workflow_id FROM ts1_report_amendments WHERE jc_number = ? AND status = 'open'", [jcNumber]);
+  return {
+    jcNumber: jc.jc_number,
+    company: jc.company_name,
+    tests: tests.map((t) => {
+      const w = flows.find((f) => testIdsOf(f).includes(t.id));
+      return {
+        id: t.id,
+        testName: t.testName,
+        reportNumber: t.reportNumber || "",
+        reportStatus: t.reportStatus || "",
+        endDate: t.endDate,
+        report: w
+          ? {
+              testDetailId: w.test_detail_id,
+              stage: w.stage,
+              stageText: STAGES[w.stage] || w.stage,
+              reportNumber: w.report_number,
+              reportType: w.report_type,
+              issuedInLabBee: issued.some((i) => i.workflow_id === w.id && i.status === "valid"),
+              withdrawn: issued.some((i) => i.workflow_id === w.id) && !issued.some((i) => i.workflow_id === w.id && i.status === "valid"),
+              amending: open.some((o) => o.workflow_id === w.id),
+            }
+          : null,
+      };
+    }),
+  };
 }
 
 // The QR code of an issue's customer link, as a PNG to download
@@ -2158,6 +2666,10 @@ async function workflowOf(me, jcNumber) {
     "SELECT * FROM ts1_report_events WHERE jc_number = ? ORDER BY done_at DESC, id DESC",
     [jcNumber],
   );
+  const amendments = await query(
+    "SELECT * FROM ts1_report_amendments WHERE jc_number = ? AND status <> 'cancelled' ORDER BY amend_no, id",
+    [jcNumber],
+  );
   const qrOf = new Map();
   for (const x of issues.filter((i) => i.status === "valid")) {
     qrOf.set(
@@ -2242,11 +2754,17 @@ async function workflowOf(me, jcNumber) {
       draftSentAt: w.draft_sent_at,
       customerNote: w.customer_note,
       finalSentAt: w.final_sent_at,
+      amendments: amendments.filter((a) => a.workflow_id === w.id).map(amendmentOut),
+      amending: (() => {
+        const a = amendments.find((x) => x.workflow_id === w.id && x.status === "open");
+        return a ? amendmentOut(a) : null;
+      })(),
       issues: issues
         .filter((x) => x.workflow_id === w.id)
         .map((x) => ({
           id: x.id,
           version: x.version,
+          amendmentNo: amendments.find((a) => a.issue_id === x.id)?.amend_no || null,
           status: x.status,
           reportNumber: x.report_number,
           ulrNumber: x.ulr_number,
@@ -2621,6 +3139,12 @@ async function collect(me, { jcNumbers = null, days = 90 } = {}) {
     [jcNumbers ? (jcNumbers.length ? jcNumbers : [""]) : since],
   );
   const covered = await coveredTestIds();
+  const amendNo = new Map(
+    (await query("SELECT workflow_id, amend_no FROM ts1_report_amendments WHERE status = 'open'")).map((a) => [
+      a.workflow_id,
+      a.amend_no,
+    ]),
+  );
   const ended = await query(
     `SELECT t.id, t.jc_number, t.testName, t.endDate, t.testReportInstructions, j.company_name, j.id AS jc_id
      FROM tests_details t JOIN bea_jobcards j ON j.jc_number = t.jc_number
@@ -2668,6 +3192,7 @@ async function collect(me, { jcNumbers = null, days = 90 } = {}) {
       waitingOnMe: isMine(me, waits),
       reportNumber: w.report_number,
       reportType: w.report_type,
+      amendingNo: amendNo.get(w.id) || null,
       updatedAt: w.updated_at,
       updatedBy: w.updated_by,
       reviewNote: w.review_note,
@@ -3170,10 +3695,16 @@ async function publicInfo(req, res) {
         issueDate: dayjs(l.issue_date).format("YYYY-MM-DD"),
       };
   }
+  const [am] = await query(
+    "SELECT amend_no, original_number FROM ts1_report_amendments WHERE issue_id = ? LIMIT 1",
+    [issue.id],
+  );
   return {
     lab: "BE Analytic Solutions LLP",
     reportNumber: issue.report_number,
     ulrNumber: issue.ulr_number,
+    // an amended report: which amendment, and the report it amends
+    amendment: am ? { no: am.amend_no, originalNumber: am.original_number } : null,
     version: issue.version,
     issueDate: issue.issue_date
       ? dayjs(issue.issue_date).format("YYYY-MM-DD")
@@ -3255,6 +3786,10 @@ function ts1ReportWorkflowAPIs(app, { tablesReady = false } = {}) {
   app.get("/api/ts1/reports/files/:fileId", handle(sendFile));
   app.post("/api/ts1/reports/files/:fileId/issue", handle(issueFile));
   app.post("/api/ts1/reports/:testDetailId/final-word", handle(makeFinal));
+  app.get("/api/ts1/reports/amend-options", handle(amendOptions));
+  app.post("/api/ts1/reports/:testDetailId/amend", handle(startAmendment));
+  app.put("/api/ts1/reports/:testDetailId/amend", handle(updateAmendment));
+  app.post("/api/ts1/reports/:testDetailId/amend/cancel", handle(cancelAmendment));
   app.get("/api/ts1/reports/issue/:issueId/qr", handle(issueQr));
   app.get("/api/ts1/reports/issue/:issueId/file", handle(sendIssueFile));
   app.post("/api/ts1/jobcards/release-final", handle(setRelease));
@@ -3290,6 +3825,8 @@ module.exports = {
   noteDraft,
   requireDraftNumbers,
   updatableDraft,
+  amendmentForBuilder,
+  amendedNumber,
   closeProblems,
   recordClose,
   recordReopen,

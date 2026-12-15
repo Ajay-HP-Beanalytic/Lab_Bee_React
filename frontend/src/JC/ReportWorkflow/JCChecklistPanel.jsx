@@ -31,7 +31,7 @@ const STEPS = [
   {
     stage: "close",
     title: "Step 2 - Close the job card",
-    who: "Lab Manager",
+    who: "Lab Manager or Administration",
     status: "Closed",
     note: "Once every report is issued. After closing, only the Lab Manager or Administration can change it.",
   },

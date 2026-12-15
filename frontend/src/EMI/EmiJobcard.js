@@ -1,25 +1,55 @@
-import { useContext, useEffect, useState, useCallback } from "react";
+import { useContext, useEffect, useMemo, useState, useCallback } from "react";
 
-import { Box, Button, Card, Tooltip, Typography } from "@mui/material";
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  Chip,
+  CircularProgress,
+  Divider,
+  Stack,
+  Step,
+  StepButton,
+  StepLabel,
+  Stepper,
+  Tooltip,
+  Typography,
+} from "@mui/material";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
+import ChevronRightIcon from "@mui/icons-material/ChevronRight";
+import SaveIcon from "@mui/icons-material/Save";
+import HistoryIcon from "@mui/icons-material/History";
+import TableRowsIcon from "@mui/icons-material/TableRows";
+import EventIcon from "@mui/icons-material/Event";
 import { FormProvider, useForm } from "react-hook-form";
-import Stepper from "@mui/material/Stepper";
-import Step from "@mui/material/Step";
-import StepButton from "@mui/material/StepButton";
+import ConfirmationDialog from "../common/ConfirmationDialog";
+import AuditHistoryDialog from "../components/AuditHistoryDialog";
 import { EMIJCContext } from "./EMIJCContext";
 import { serverBaseAddress } from "../Pages/APIPage";
 import axios from "axios";
 import { UserContext } from "../Pages/UserContext";
 import { toast } from "react-toastify";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import dayjs from "dayjs";
 import EMIJCStepOne from "./StepOne";
 import EMIJCStepTwo from "./StepTwo";
 import EMIJCStepThree from "./StepThree";
 
+// Same look as the TS1 job card: a summary card with the stepper, the step, and a bar with the
+// actions kept at the bottom of the page
+const JC_STATUS_COLORS = { Open: "warning", Running: "info", Closed: "success", Close: "success" };
+const STEPS = ["SRF Form", "Tests Performed", "JC Status & Observations"];
+const filled = (rows, field) => (rows || []).filter((r) => String(r?.[field] ?? "").trim()).length;
+
 export default function EmiJobcard() {
   const { id } = useParams(); // Get jcId from the URL
 
   const navigate = useNavigate();
+  // a new job card opened from a TS2 slot booking ("Create job card" on the booking)
+  const location = useLocation();
+  const fromSlot = !id ? location.state?.fromSlot || "" : "";
 
   const { loggedInUser, loggedInUserDepartment, loggedInUserRole } =
     useContext(UserContext);
@@ -55,7 +85,7 @@ export default function EmiJobcard() {
     setJcAllocation,
   } = useContext(EMIJCContext);
 
-  const steps = ["JC Primary Details", "Test Details", "Observations"];
+  const steps = STEPS;
 
   const [activeStep, setActiveStep] = useState(0);
 
@@ -64,8 +94,19 @@ export default function EmiJobcard() {
   const [newJCNumber, setNewJCNumber] = useState("");
   const [editingJCNumber, setEditingJCNumber] = useState("");
   const [jcStatusString, setJcStatusString] = useState("Open");
-  const [jcStatusStringColor, setJcStatusStringColor] = useState("#ff5722");
   const [editingJC, setEditingJC] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  // a new job card left unsaved earlier (the data stays until saved or started again)
+  const [draft, setDraft] = useState(null);
+  // bumped when everything is cleared: the steps start again with empty forms (each keeps
+  // its own form, which would otherwise copy the old values back)
+  const [formKey, setFormKey] = useState(0);
+  // The steps are shown once the job card (edit) or the slot booking (new from a booking) is
+  // loaded: each step copies the shared data into its own form and back, and data arriving after
+  // a step is on screen made the two overwrite each other without end (the screen flickered)
+  const [loadingData, setLoadingData] = useState(!!id || !!fromSlot);
 
   // Initialize the form methods using react-hook-form
   const methods = useForm({
@@ -82,73 +123,56 @@ export default function EmiJobcard() {
     String(stepOneFormData?.performanceCriteria || "").trim() !== "";
   const isNextDisabled = activeStep !== totalSteps - 1 && !hasPerformanceCriteria;
 
-  // Go to next step or handle form submit on last step
-  const handleNext = () => {
-    if (activeStep === totalSteps - 1) {
-      // Handle form submission here
-      methods.handleSubmit(onSubmitEmiJC)();
-    } else {
-      setActiveStep((prevStep) => prevStep + 1);
-    }
-  };
+  const handleNext = () => setActiveStep((prevStep) => Math.min(prevStep + 1, totalSteps - 1));
+  const handleCancel = () => setActiveStep((prevStep) => Math.max(prevStep - 1, 0));
+  const handleSave = () => methods.handleSubmit(onSubmitEmiJC)();
 
-  const handleCancel = () => {
-    setActiveStep((prevStep) => Math.max(prevStep - 1, 0));
+  // A check that fails: say what is missing and show the step it is on
+  const stop = (step, message) => {
+    toast.warning(message);
+    setActiveStep(step);
   };
 
   // Function to submit the  EMI Jobcard data:
   const onSubmitEmiJC = async () => {
     if (!stepTwoFormData.jcOpenDate) {
-      toast.warning("Please Enter Job-Card Open Date in Step 2");
-      return;
+      return stop(1, "Please Enter Job-Card Open Date in Step 2");
     }
 
     // Step One validation for required fields
     if (!stepOneFormData.companyName) {
-      toast.warning("Please Enter Company Name in Step 1");
-      return;
+      return stop(0, "Please Enter Company Name in Step 1");
     }
 
     if (!stepOneFormData.companyAddress) {
-      toast.warning("Please Enter Company Address in Step 1");
-      return;
+      return stop(0, "Please Enter Company Address in Step 1");
     }
 
     if (!stepOneFormData.customerName) {
-      toast.warning("Please Enter Customer Name in Step 1");
-      return;
+      return stop(0, "Please Enter Customer Name in Step 1");
     }
 
     if (!stepOneFormData.customerEmail) {
-      toast.warning("Please Enter Customer Email in Step 1");
-      return;
+      return stop(0, "Please Enter Customer Email in Step 1");
     }
 
     if (!stepOneFormData.customerPhone) {
-      toast.warning("Please Enter Customer Phone in Step 1");
-      return;
+      return stop(0, "Please Enter Customer Phone in Step 1");
     }
 
     if (!hasPerformanceCriteria) {
-      toast.warning(
-        "Please Enter the Performance Criteria for Immunity Test in Step 1"
-      );
-      return;
+      return stop(0, "Please Enter the Performance Criteria for Immunity Test in Step 1");
     }
 
     // Validation for EUT table rows
     for (let i = 0; i < eutTableRows.length; i++) {
       const row = eutTableRows[i];
       if (!row.eutName || row.eutName.trim() === "") {
-        toast.warning(`Please Enter EUT Name for Row ${i + 1} in Step 1`);
-        return;
+        return stop(0, `Please Enter EUT Name for Row ${i + 1} in Step 1`);
       }
 
       if (!row.eutSerialNumber || row.eutSerialNumber.trim() === "") {
-        toast.warning(
-          `Please Enter EUT Serial Number for Row ${i + 1} in Step 1`
-        );
-        return;
+        return stop(0, `Please Enter EUT Serial Number for Row ${i + 1} in Step 1`);
       }
     }
 
@@ -156,18 +180,15 @@ export default function EmiJobcard() {
     for (let i = 0; i < testsTableRows.length; i++) {
       const row = testsTableRows[i];
       if (!row.testName || row.testName.trim() === "") {
-        toast.warning(`Please Enter Test Name for Row ${i + 1} in Step 1`);
-        return;
+        return stop(0, `Please Enter Test Name for Row ${i + 1} in Step 1`);
       }
 
       if (!row.testStandard || row.testStandard.trim() === "") {
-        toast.warning(`Please Enter Test Standard for Row ${i + 1} in Step 1`);
-        return;
+        return stop(0, `Please Enter Test Standard for Row ${i + 1} in Step 1`);
       }
 
       if (!row.testProfile || row.testProfile.trim() === "") {
-        toast.warning(`Please Enter Test Limit for Row ${i + 1} in Step 1`);
-        return;
+        return stop(0, `Please Enter Test Limit for Row ${i + 1} in Step 1`);
       }
     }
 
@@ -175,10 +196,7 @@ export default function EmiJobcard() {
     const closedDate = stepThreeFormData?.jcClosedDate ? dayjs(stepThreeFormData.jcClosedDate) : null;
     const openDate = stepTwoFormData?.jcOpenDate ? dayjs(stepTwoFormData.jcOpenDate) : null;
     if (closedDate?.isValid() && openDate?.isValid() && closedDate.isBefore(openDate, "day")) {
-      toast.warning(
-        "JC Closed Date cannot be earlier than JC Open Date. Please adjust the dates."
-      );
-      return;
+      return stop(2, "JC Closed Date cannot be earlier than JC Open Date. Please adjust the dates.");
     }
 
     const finalData = {
@@ -198,6 +216,7 @@ export default function EmiJobcard() {
 
     // Add your API call or other submission logic here
 
+    setIsSaving(true);
     try {
       let response;
 
@@ -263,6 +282,8 @@ export default function EmiJobcard() {
     } catch (error) {
       console.error("Error submitting Job-Card:", error);
       toast.error(error.response?.data?.message || "Failed to submit Job-Card. Please try again later.");
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -274,23 +295,8 @@ export default function EmiJobcard() {
       stepThreeData: stepThreeFormData,
     });
 
-    //Fetch the JC Status...
-    let currentJcStatus = stepThreeFormData?.jcStatus || "";
-    setJcStatusString(currentJcStatus);
-    switch (currentJcStatus) {
-      case "Open":
-        setJcStatusStringColor("#ff5722");
-        break;
-      case "Running":
-        setJcStatusStringColor("#2196f3");
-        break;
-      case "Closed":
-        setJcStatusStringColor("#4caf50");
-        break;
-      default:
-        setJcStatusStringColor("#000000"); // Default color if none of the cases match
-        break;
-    }
+    // the JC status shown in the summary
+    setJcStatusString(stepThreeFormData?.jcStatus || "");
   }, [
     activeStep,
     stepOneFormData,
@@ -333,6 +339,8 @@ export default function EmiJobcard() {
       setStepTwoFormData({
         quoteNumber: data.emiPrimaryJCData.quoteNumber,
         poNumber: data.emiPrimaryJCData.poNumber,
+        slotBookingId: data.emiPrimaryJCData.slotBookingId || "",
+        rfqNumber: data.emiPrimaryJCData.rfqNumber || "",
         jcOpenDate: data.emiPrimaryJCData.jcOpenDate,
         itemReceivedDate: data.emiPrimaryJCData.itemReceivedDate,
         typeOfRequest: data.emiPrimaryJCData.typeOfRequest,
@@ -429,30 +437,8 @@ export default function EmiJobcard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  // Only fetch JC data if there's an id in the URL (edit mode)
-  useEffect(() => {
-    if (!id) return;
-
-    setEditingJC(true);
-
-    const fetchJCData = async () => {
-      try {
-        const response = await axios.get(
-          `${serverBaseAddress}/api/emi_jobcard/${id}`
-        );
-        populateData(response.data);
-      } catch (error) {
-        console.error("Error fetching job card data:", error);
-      }
-    };
-
-    fetchJCData();
-  }, [id, populateData]);
-
-  ///////////////////////////////////////////////////////////////////////////////////////
-
-  const handleGoToJCDashboard = () => {
-    setEditingJC(false);
+  // Everything typed, back to empty
+  const clearAll = () => {
     setStepOneFormData(initialStepOneFormData);
     setEutTableRows(initialEutTableRows);
     setTestsTableRows(initialTestsTableRows);
@@ -463,151 +449,372 @@ export default function EmiJobcard() {
     setDeletedTestIds(initialDeletedIds);
     setDeletedTestPerformedIds(initialDeletedIds);
     setJcAllocation(initialAllocation);
+    setFormKey((k) => k + 1);
+  };
+
+  // An edited job card is not kept once the page is left (it would show up as a new one);
+  // a new one stays as a draft, offered the next time (as on TS1)
+  useEffect(() => {
+    if (!id) return undefined;
+    return () => clearAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  // New job card (not from a booking): offer what was typed earlier
+  useEffect(() => {
+    if (id || fromSlot) {
+      setDraft(null);
+      return;
+    }
+    const company = String(stepOneFormData?.companyName || "").trim();
+    const typed = company || filled(eutTableRows, "eutName") || filled(testsTableRows, "testName");
+    setDraft(typed ? { company } : null);
+    setActiveStep(0);
+    // only when the page opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, fromSlot]);
+
+  // Opened from a slot booking: fill the new job card in from the booking. The owner suggested
+  // on the booking is applied when this user may assign it (or it is them); otherwise it is shown
+  // as the suggestion for the Lab Manager(EMI) / Lab Incharge.
+  useEffect(() => {
+    if (!fromSlot) return;
+    let off = false;
+    (async () => {
+      try {
+        const [slotRes, optRes] = await Promise.all([
+          axios.get(`${serverBaseAddress}/api/getEMISlotData/${encodeURIComponent(fromSlot)}`),
+          axios.get(`${serverBaseAddress}/api/jc-allocation/ts2/options`).catch(() => ({ data: {} })),
+        ]);
+        if (off) return;
+        const b = slotRes.data?.[0];
+        if (!b) {
+          toast.error(`Slot booking ${fromSlot} not found`);
+          return;
+        }
+        if (b.jc_number) {
+          toast.warning(`Slot booking ${fromSlot} already belongs to job card ${b.jc_number}`, { autoClose: 8000 });
+          return;
+        }
+        const testName = (b.test_name === "custom_test_name" ? b.custom_test_name : b.test_name) || "";
+        const testStandard = (b.test_standard === "custom_standard" ? b.custom_standard : b.test_standard) || "";
+        const hours = Math.round(parseFloat(b.slot_duration));
+        setStepOneFormData({
+          companyName: b.company_name || "",
+          customerName: b.customer_name || "",
+          customerEmail: b.customer_email || "",
+          customerPhone: b.customer_phone || "",
+        });
+        setEutTableRows(initialEutTableRows);
+        setTestsTableRows(testName || testStandard ? [{ testName, testStandard, testProfile: "" }] : initialTestsTableRows);
+        setStepTwoFormData({
+          slotBookingId: b.booking_id,
+          jcOpenDate: dayjs(),
+          // the job card offers 4 or 8 hour slots
+          ...([4, 8].includes(hours) ? { slotDuration: String(hours) } : {}),
+        });
+        setTestPerformedTableRows([
+          {
+            testName,
+            eutName: "",
+            eutSerialNumber: "",
+            testMachine: b.chamber_allotted || "",
+            testStandard,
+            slotDetails: ["Pre-Compliance", "Compliance"].includes(b.slot_type) ? b.slot_type : "",
+            testStartDateTime: "",
+            testStartedBy: "",
+            testEndDateTime: "",
+            testEndedBy: "",
+            testDuration: "",
+            actualTestDuration: "",
+            observationForm: "",
+            reportDeliveryStatus: "",
+            reportNumber: "",
+            reportPreparedBy: "",
+            reportStatus: "",
+          },
+        ]);
+        setStepThreeFormData(initialStepThreeFormData);
+        setDeletedEutIds(initialDeletedIds);
+        setDeletedTestIds(initialDeletedIds);
+        setDeletedTestPerformedIds(initialDeletedIds);
+
+        const owner = b.jc_owner || "";
+        const staff = String(b.jc_support_staff || "")
+          .split(",")
+          .map((n) => n.trim())
+          .filter(Boolean);
+        const opts = optRes.data || {};
+        const mayApply = !!opts.canAssign || (!!owner && owner === opts.me);
+        setJcAllocation({
+          ...initialAllocation,
+          owner: mayApply ? owner : "",
+          supportStaff: mayApply ? staff.filter((n) => n !== owner) : [],
+          suggestedOwner: mayApply ? "" : owner,
+          suggestedSupport: mayApply ? [] : staff,
+        });
+        setActiveStep(0);
+        toast.info(`Filled in from slot booking ${b.booking_id}. Add the address, EUT and test limits.`, { autoClose: 6000 });
+      } catch (error) {
+        console.error("Error loading the slot booking:", error);
+        toast.error("Could not load the slot booking");
+      } finally {
+        if (!off) setLoadingData(false);
+      }
+    })();
+    return () => {
+      off = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromSlot]);
+
+  // Only fetch JC data if there's an id in the URL (edit mode)
+  useEffect(() => {
+    if (!id) return;
+
+    setEditingJC(true);
+    setLoadingData(true);
+    let off = false;
+
+    const fetchJCData = async () => {
+      try {
+        const response = await axios.get(
+          `${serverBaseAddress}/api/emi_jobcard/${id}`
+        );
+        if (!off) populateData(response.data);
+      } catch (error) {
+        console.error("Error fetching job card data:", error);
+      } finally {
+        if (!off) setLoadingData(false);
+      }
+    };
+
+    fetchJCData();
+    return () => {
+      off = true;
+    };
+  }, [id, populateData]);
+
+  ///////////////////////////////////////////////////////////////////////////////////////
+
+  // What each step holds, shown under its label
+  const stepInfo = useMemo(() => {
+    const eut = filled(eutTableRows, "eutName");
+    const tests = filled(testsTableRows, "testName");
+    const performed = (testPerformedTableRows || []).filter((r) => String(r?.testName ?? "").trim());
+    const ended = performed.filter((r) => r.testEndDateTime && dayjs(r.testEndDateTime).isValid()).length;
+    return [
+      `${eut} EUT · ${tests} test${tests === 1 ? "" : "s"}`,
+      performed.length ? `${performed.length} test${performed.length === 1 ? "" : "s"} · ${ended} ended` : "None yet",
+      jcStatusString || "Open",
+    ];
+  }, [eutTableRows, testsTableRows, testPerformedTableRows, jcStatusString]);
+  const stepIncomplete = [
+    !String(stepOneFormData?.companyName || "").trim() || !hasPerformanceCriteria,
+    !stepTwoFormData?.jcOpenDate,
+    false,
+  ];
+
+  const jcNumber = editingJC ? editingJCNumber : newJCNumber;
+  const companyName = String(stepOneFormData?.companyName || "").trim();
+  const slotBookingId = String(stepTwoFormData?.slotBookingId || "").trim();
+  const lastStep = activeStep === totalSteps - 1;
+
+  // Back to the job cards table. Editing: ask first, then drop the unsaved changes.
+  // New job card: what was typed stays as a draft, offered the next time (as on TS1).
+  const leavePage = () => (editingJC ? setLeaveOpen(true) : navigate("/emi_jc_dashboard"));
+  const confirmLeave = () => {
+    setLeaveOpen(false);
+    clearAll();
     navigate("/emi_jc_dashboard");
   };
 
   return (
-    <>
-      <Box
-        sx={{
-          display: "flex",
-          justifyContent: { xs: "center", md: "flex-end" },
-          alignItems: "center",
-          mt: { xs: 2, md: 0 }, // Add some margin top on small screens
-        }}
-      >
-        <Button
-          sx={{
-            borderRadius: 1,
-            bgcolor: "orange",
-            color: "white",
-            borderColor: "black",
-            padding: { xs: "8px 16px", md: "6px 12px" }, // Adjust padding for different screen sizes
-            fontSize: { xs: "0.875rem", md: "1rem" }, // Adjust font size for different screen sizes
-            mr: 1,
-          }}
-          variant="contained"
-          color="primary"
-          onClick={handleGoToJCDashboard}
-        >
-          Go to Dashboard
-        </Button>
+    <Box sx={{ pb: 0 }}>
+      {/* Summary */}
+      <Card variant="outlined" sx={{ p: { xs: 1.5, md: 2 }, mb: 1.5 }}>
+        <Box display="flex" alignItems="flex-start" gap={2} flexWrap="wrap">
+          <Box flex={1} minWidth={240}>
+            <Box display="flex" alignItems="center" gap={1} flexWrap="wrap">
+              <Typography variant="h5" fontWeight={700} color="#003366">
+                {editingJC ? "TS2 Job Card" : "New TS2 Job Card"}
+              </Typography>
+              {editingJC && (
+                <Chip size="small" color={JC_STATUS_COLORS[jcStatusString] || "default"} label={jcStatusString || "Open"} />
+              )}
+              {slotBookingId && (
+                <Chip size="small" variant="outlined" color="primary" icon={<EventIcon />} label={`Slot ${slotBookingId}`} />
+              )}
+            </Box>
+            <Stack direction="row" divider={<Divider orientation="vertical" flexItem />} gap={1.5} mt={0.75} flexWrap="wrap">
+              <Typography variant="body2">
+                <Box component="span" color="text.secondary">
+                  JC{" "}
+                </Box>
+                <b>{jcNumber || "…"}</b>
+                {!editingJC && (
+                  <Tooltip title="The number is confirmed when you save (someone else may save first)">
+                    <Box component="span" color="text.secondary">
+                      {" "}
+                      (next)
+                    </Box>
+                  </Tooltip>
+                )}
+              </Typography>
+              {companyName && (
+                <Typography variant="body2" fontWeight={600} noWrap maxWidth={320}>
+                  {companyName}
+                </Typography>
+              )}
+              {jcAllocation.owner && (
+                <Typography variant="body2">
+                  <Box component="span" color="text.secondary">
+                    Owner{" "}
+                  </Box>
+                  {jcAllocation.owner}
+                </Typography>
+              )}
+              {editingJC && stepTwoFormData?.lastUpdatedBy && (
+                <Typography variant="body2" color="text.secondary">
+                  Last updated by {stepTwoFormData.lastUpdatedBy}
+                </Typography>
+              )}
+            </Stack>
+            <Typography variant="caption" color="text.secondary">
+              ISO/IEC 17025:2017
+            </Typography>
+          </Box>
+          <Stack direction="row" gap={1} flexWrap="wrap">
+            <Button variant="outlined" startIcon={<TableRowsIcon />} onClick={leavePage}>
+              Job cards
+            </Button>
+            {editingJC && (
+              <Button variant="outlined" startIcon={<HistoryIcon />} onClick={() => setAuditOpen(true)}>
+                History
+              </Button>
+            )}
+          </Stack>
+        </Box>
 
-        {activeStep !== 0 && (
-          <Button
-            sx={{
-              borderRadius: 1,
-              bgcolor: "orange",
-              color: "white",
-              borderColor: "black",
-              padding: { xs: "8px 16px", md: "6px 12px" }, // Adjust padding for different screen sizes
-              fontSize: { xs: "0.875rem", md: "1rem" }, // Adjust font size for different screen sizes
-              mr: 1,
-            }}
-            variant="contained"
-            color="primary"
-            onClick={handleCancel}
+        {draft && (
+          <Alert
+            severity="info"
+            sx={{ mt: 1.5 }}
+            action={
+              <Stack direction="row" gap={1}>
+                <Button color="inherit" size="small" onClick={() => setDraft(null)}>
+                  Continue draft
+                </Button>
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => {
+                    setDraft(null);
+                    clearAll();
+                    setActiveStep(0);
+                  }}
+                >
+                  Start empty
+                </Button>
+              </Stack>
+            }
           >
-            {/* {activeStep === 0 ? "Cancel" : "Previous"} */}
-            Previous
-          </Button>
+            You have an unsaved job card from earlier{draft.company ? ` for ${draft.company}` : ""}.
+          </Alert>
         )}
 
-        <Tooltip
-          title={
-            isNextDisabled
-              ? "Please enter the Performance Criteria for Immunity Test in Step 1"
-              : ""
-          }
-        >
-          <span>
-            <Button
-              sx={{
-                borderRadius: 1,
-                bgcolor: "orange",
-                color: "white",
-                borderColor: "black",
-                padding: { xs: "8px 16px", md: "6px 12px" }, // Adjust padding for different screen sizes
-                fontSize: { xs: "0.875rem", md: "1rem" }, // Adjust font size for different screen sizes
-                "&.Mui-disabled": {
-                  bgcolor: "grey.400",
-                  color: "grey.100",
-                },
-              }}
-              variant="contained"
-              color="primary"
-              onClick={handleNext}
-              disabled={isNextDisabled}
-            >
-              {activeStep === steps.length - 1 ? "Submit" : "Next"}
-            </Button>
-          </span>
-        </Tooltip>
-      </Box>
-
-      <Card sx={{ width: "100%", mt: "10px", mb: "10px" }}>
-        {/* For Non Linear Method */}
-        <Stepper activeStep={activeStep} nonLinear alternativeLabel>
-          {/* <Stepper activeStep={activeStep} alternativeLabel> */}
+        <Stepper activeStep={activeStep} nonLinear alternativeLabel sx={{ mt: 2 }}>
           {steps.map((label, index) => (
-            <Step key={label} sx={{ mt: "10px", mb: "10px" }}>
+            <Step key={label} completed={false}>
               <StepButton color="inherit" onClick={() => setActiveStep(index)}>
-                {label}
+                <StepLabel
+                  error={!loadingData && stepIncomplete[index] && activeStep !== index}
+                  optional={
+                    <Typography variant="caption" color="text.secondary">
+                      {stepInfo[index]}
+                    </Typography>
+                  }
+                >
+                  {label}
+                </StepLabel>
               </StepButton>
             </Step>
           ))}
         </Stepper>
       </Card>
 
-      <Card sx={{ p: 2 }}>
-        <Box
-          // sx={{ mx: "10px", padding: "5px" }}
-          // display="flex"
-          // justifyContent="space-between"
-          sx={{
-            display: "flex",
-            flexDirection: { xs: "column", sm: "row" }, // Column layout on small screens, row on larger
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 2, // Spacing between items
-          }}
-        >
-          <Typography
-            variant="h5"
-            sx={{
-              fontWeight: "bold",
-              // fontStyle: "italic",
-              textAlign: { xs: "center", sm: "left" },
-            }}
-          >
-            <span style={{ color: "#003399" }}>JC Number:</span>{" "}
-            <span style={{ color: "#003399" }}>
-              {editingJC ? editingJCNumber : newJCNumber}
+      {loadingData ? (
+        <Card variant="outlined" sx={{ p: 3, display: "flex", alignItems: "center", gap: 2 }}>
+          <CircularProgress size={22} />
+          <Typography>{fromSlot ? `Loading slot booking ${fromSlot}...` : "Loading the job card..."}</Typography>
+        </Card>
+      ) : (
+        <FormProvider {...methods}>
+          <Box key={formKey}>
+            {activeStep === 0 && <EMIJCStepOne />}
+            {activeStep === 1 && <EMIJCStepTwo />}
+            {activeStep === 2 && <EMIJCStepThree />}
+          </Box>
+        </FormProvider>
+      )}
+
+      {/* Actions: sticks to the bottom of the page area (as on the TS1 job card) */}
+      <Box
+        sx={{
+          position: "sticky",
+          bottom: 0,
+          mt: 2,
+          px: 2,
+          py: 1.25,
+          bgcolor: "background.paper",
+          borderTop: 1,
+          borderColor: "divider",
+          boxShadow: "0 -2px 8px rgba(0,0,0,0.08)",
+          zIndex: (theme) => theme.zIndex.appBar,
+          display: "flex",
+          alignItems: "center",
+          gap: 1,
+        }}
+      >
+        <Button startIcon={<ArrowBackIcon />} onClick={leavePage}>
+          Job cards
+        </Button>
+        <Box flex={1} />
+        <Typography variant="body2" color="text.secondary" sx={{ display: { xs: "none", sm: "block" } }}>
+          Step {activeStep + 1} of {totalSteps}
+        </Typography>
+        <Button variant="outlined" startIcon={<ChevronLeftIcon />} disabled={activeStep === 0} onClick={handleCancel}>
+          Previous
+        </Button>
+        {!lastStep && (
+          <Tooltip title={isNextDisabled ? "Enter the Performance Criteria for Immunity Test (SRF Form) first" : ""}>
+            <span>
+              <Button variant="outlined" endIcon={<ChevronRightIcon />} onClick={handleNext} disabled={isNextDisabled}>
+                Next
+              </Button>
             </span>
-          </Typography>
+          </Tooltip>
+        )}
+        <Button
+          variant="contained"
+          startIcon={isSaving ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />}
+          onClick={handleSave}
+          disabled={isSaving || loadingData || !!draft}
+        >
+          {editingJC ? "Save changes" : "Create job card"}
+        </Button>
+      </Box>
 
-          {editingJC && (
-            <Typography
-              variant="h7"
-              sx={{
-                fontWeight: "bold",
-                textAlign: { xs: "center", sm: "left" },
-              }}
-            >
-              <span style={{ color: "#003399" }}>JC Status:</span>{" "}
-              <span style={{ color: jcStatusStringColor }}>
-                {jcStatusString}
-              </span>
-            </Typography>
-          )}
-        </Box>
-      </Card>
-
-      <FormProvider {...methods}>
-        {activeStep === 0 && <EMIJCStepOne />}
-        {activeStep === 1 && <EMIJCStepTwo />}
-        {activeStep === 2 && <EMIJCStepThree />}
-      </FormProvider>
-    </>
+      <ConfirmationDialog
+        open={leaveOpen}
+        onClose={() => setLeaveOpen(false)}
+        onConfirm={confirmLeave}
+        dialogTitle="Leave without saving?"
+        contentText="Changes made to this job card since it was opened will not be saved."
+        confirmButtonText="Leave"
+        cancelButtonText="Stay"
+      />
+      {editingJC && <AuditHistoryDialog open={auditOpen} onClose={() => setAuditOpen(false)} jcNumber={editingJCNumber} isEmi={true} />}
+    </Box>
   );
 }

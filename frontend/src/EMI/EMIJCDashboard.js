@@ -11,8 +11,10 @@ import {
   Select,
   Typography,
   IconButton,
+  Chip,
+  Stack,
 } from "@mui/material";
-import JobcardSearch from "../components/JobcardSearch";
+import JobcardSearch, { searchPeriod } from "../components/JobcardSearch";
 import DateRangeFilter from "../common/DateRangeFilter";
 import { getCurrentMonthYear } from "../functions/UtilityFunctions";
 import { UserContext } from "../Pages/UserContext";
@@ -30,6 +32,10 @@ import EMITestNamesManager from "./EMITestNamesManager";
 import DeleteIcon from "@mui/icons-material/Delete";
 import ConfirmationDialog from "../common/ConfirmationDialog";
 import { toast } from "react-toastify";
+
+// Colours of the JC status chips (as on the TS1 job card dashboard)
+const STATUS_COLORS = { Open: "warning", Running: "info", Closed: "success" };
+const statusOf = (row) => (row.jcStatus === "Close" ? "Closed" : row.jcStatus);
 
 export default function EMIJCDashboard() {
   const location = useLocation();
@@ -63,6 +69,7 @@ export default function EMIJCDashboard() {
   const [emiJCTableData, setEmiJCTableData] = useState([]); //fetch data from the database & to show inside a table
   const [originalEmiJCTableData, setOriginalEmiJCTableData] = useState([]);
   const [filteredJcData, setFilteredJcData] = useState(emiJCTableData);
+  const [statusFilter, setStatusFilter] = useState(""); // "" = all statuses
 
   const [filterRow, setFilterRow] = useState([]); //To filter out the table based on search
 
@@ -76,7 +83,6 @@ export default function EMIJCDashboard() {
   const [availableYears, setAvailableYears] = useState([]);
   const [availableMonths, setAvailableMonths] = useState([]);
 
-  // eslint-disable-next-line no-unused-vars
   const [selectedJCDateRange, setSelectedJCDateRange] = useState(null);
 
 
@@ -129,6 +135,8 @@ export default function EMIJCDashboard() {
   const [searchResults, setSearchResults] = useState(null);
   const [searchInfo, setSearchInfo] = useState(null);
   const [searching, setSearching] = useState(false);
+  // The search looks in the period shown: the date range if one is picked, else the month
+  const jcSearchPeriod = searchPeriod(jcYear, jcMonth, selectedJCDateRange);
   const onSearchResults = (rows, info = null) => {
     setSearchResults(rows);
     setSearchInfo(rows ? info : null);
@@ -210,6 +218,8 @@ export default function EMIJCDashboard() {
       align: "center",
       headerAlign: "center",
       headerClassName: "custom-header-color",
+      renderCell: (params) =>
+        params.value ? <Chip size="small" color={STATUS_COLORS[statusOf(params.row)] || "default"} label={params.value} /> : "",
     },
     {
       field: "jcClosedDate",
@@ -263,7 +273,11 @@ export default function EMIJCDashboard() {
     }));
   };
 
-  const emiJCDataWithSerialNumbers = addSerialNumbersToRows(filteredJcData);
+  // the status chips: how many job cards have each status, and the rows of the chosen one
+  const statusCounts = (filteredJcData || []).reduce((c, row) => ({ ...c, [statusOf(row)]: (c[statusOf(row)] || 0) + 1 }), {});
+  const emiJCDataWithSerialNumbers = addSerialNumbersToRows(
+    statusFilter ? filteredJcData.filter((row) => statusOf(row) === statusFilter) : filteredJcData,
+  );
 
   // Simulate fetching jc data from the database
   useEffect(() => {
@@ -385,11 +399,13 @@ export default function EMIJCDashboard() {
   const handleYearOfJC = (event) => {
     const newYear = event.target.value;
     setJCYear(newYear);
+    setSelectedJCDateRange(null); // the month view again (and the search follows it)
     // Month update will be handled by useEffect above
   };
 
   const handleMonthOfJC = (event) => {
     setJCMonth(event.target.value);
+    setSelectedJCDateRange(null);
   };
 
   const openSelectedRowJCData = (item) => {
@@ -446,8 +462,15 @@ export default function EMIJCDashboard() {
 
   /////JC Preview:
   const primaryTS2JCDetailsToPreview = [
-    // { label: `Quotation Number: ${fetchedEMIJCPrimaryData.quoteNumber}` },
-    // { label: `PO Number: ${fetchedEMIJCPrimaryData.poNumber}` },
+    // References (shown when filled in)
+    ...[
+      ["Slot Booking ID", fetchedEMIJCPrimaryData.slotBookingId],
+      ["RFQ Number", fetchedEMIJCPrimaryData.rfqNumber],
+      ["Quotation Number", fetchedEMIJCPrimaryData.quoteNumber],
+      ["PO Number", fetchedEMIJCPrimaryData.poNumber],
+    ]
+      .filter(([, v]) => String(v ?? "").trim())
+      .map(([l, v]) => ({ label: `${l}: ${v}` })),
 
     { label: `Company Name: ${fetchedEMIJCPrimaryData.companyName}` },
     { label: `Company Address: ${fetchedEMIJCPrimaryData.companyAddress}` },
@@ -548,6 +571,21 @@ export default function EMIJCDashboard() {
           </Box>
         </Grid>
 
+        <Stack direction="row" gap={1} flexWrap="wrap" mb={2}>
+          {[
+            ["", "All", filteredJcData.length],
+            ...Object.keys(STATUS_COLORS).map((st) => [st, st, statusCounts[st] || 0]),
+          ].map(([value, label, count]) => (
+            <Chip
+              key={label}
+              label={`${label} · ${count}`}
+              color={value ? STATUS_COLORS[value] : "primary"}
+              variant={statusFilter === value ? "filled" : "outlined"}
+              onClick={() => setStatusFilter(value)}
+            />
+          ))}
+        </Stack>
+
         <Grid container spacing={2} alignItems="center">
           <Grid item xs={12} md={8} container alignItems="center" spacing={2}>
             <Grid item xs={12} sm={6} md={4}>
@@ -590,16 +628,16 @@ export default function EMIJCDashboard() {
           </Grid>
 
           <Grid item xs={12} md={4} container justifyContent="flex-end">
-            <JobcardSearch lab="ts2" onResults={onSearchResults} onSearching={setSearching} />
+            <JobcardSearch lab="ts2" period={jcSearchPeriod} onResults={onSearchResults} onSearching={setSearching} />
           </Grid>
         </Grid>
         {(searching || searchInfo) && (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
             {searching
-              ? "Searching all job cards..."
+              ? `Searching the job cards of ${jcSearchPeriod?.label || "this period"}...`
               : searchInfo.error
                 ? "The search failed. Try again."
-                : `Search results from all months: ${searchResults.length}${searchInfo.more ? "+ (showing the latest 300)" : ""} job card(s) for "${searchInfo.query}". Clear the search to go back to the month view.`}
+                : `Search results in ${jcSearchPeriod?.label || "this period"}: ${searchResults.length}${searchInfo.more ? "+ (showing the latest 300)" : ""} job card(s) for "${searchInfo.query}". Clear the search to see every job card of the period.`}
           </Typography>
         )}
 
@@ -610,7 +648,7 @@ export default function EMIJCDashboard() {
           loggedInUserDepartment === "Reports & Scrutiny" ||
           loggedInUserRole === "Quality Engineer") && (
           <>
-            {filteredJcData && filteredJcData.length === 0 ? (
+            {emiJCDataWithSerialNumbers.length === 0 ? (
               <EmptyCard message="No JC Found" />
             ) : (
               <Box
@@ -629,15 +667,14 @@ export default function EMIJCDashboard() {
                 <DataGrid
                   initialState={{
                     sorting: {
-                      sortModel: [{ field: "jc_number", sort: "desc" }],
+                      sortModel: [{ field: "jcNumber", sort: "desc" }],
                     },
                   }}
                   rows={emiJCDataWithSerialNumbers}
                   columns={columns}
                   sx={{ "&:hover": { cursor: "pointer" } }}
                   onRowClick={(params) => openSelectedRowJCData(params.row)}
-                  pageSize={5}
-                  rowsPerPageOptions={[5, 10, 20]}
+                  pageSizeOptions={[25, 50, 100]}
                 />
               </Box>
             )}

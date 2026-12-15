@@ -13,6 +13,13 @@ export const STATUS_LABELS = {
   closed: { label: "Closed", color: "default" },
 };
 
+// Non-testing services an email can ask for (email AI: services[].service_type)
+export const SERVICE_LABELS = {
+  reliability: "Reliability engineering",
+  software: "Software",
+  training: "Training / consultancy",
+};
+
 // Enquiry workflow stages (Backend/FeasibilityAutomation/enquiry/workflow.js).
 // warnDays: how long an enquiry may sit in the stage before it shows as late.
 export const STAGES = {
@@ -29,14 +36,16 @@ export const STAGES = {
   closed: { label: "Closed", color: "default", closed: true },
 };
 
-// Tabs of the Enquiries list
+// Stages that wait for the customer
+export const WAITING_STAGES = ["waiting_customer", "confirmed"];
+
+// Tabs of the Enquiries list. An enquiry waiting for the customer is in its step's tab too.
 export const VIEWS = [
   { key: "mine", label: "My work", test: (r) => r.my_turn },
   { key: "open", label: "All open", test: (r) => !STAGES[r.stage]?.closed },
-  { key: "feasibility", label: "Feasibility", test: (r) => ["new", "feasibility"].includes(r.stage) },
-  { key: "waiting", label: "Waiting for customer", test: (r) => r.stage === "waiting_customer" },
-  { key: "reply", label: "Reply", test: (r) => r.stage === "reply" },
-  { key: "quote", label: "Quote", test: (r) => ["confirmed", "quote"].includes(r.stage) },
+  { key: "feasibility", label: "Feasibility & reply", test: (r) => ["new", "feasibility", "waiting_customer", "reply", "confirmed"].includes(r.stage) },
+  { key: "waiting", label: "Waiting for customer", test: (r) => WAITING_STAGES.includes(r.stage) },
+  { key: "quote", label: "Quote", test: (r) => r.stage === "quote" },
   { key: "followup", label: "Follow-up", test: (r) => r.stage === "followup" },
   { key: "closed", label: "Closed", test: (r) => !!STAGES[r.stage]?.closed },
 ];
@@ -91,14 +100,18 @@ export const inPeriod = (r, { year = "all", month = "all", range = null }) => {
 // The steps of preparing a quotation, in order, and the workflow stages in each.
 // "waiting" stages wait for the customer; view: the Enquiries tab of the step.
 export const QUOTE_STEPS = [
-  { key: "received", label: "Received", stages: ["new"], view: "feasibility", hint: "Not taken by the testing team yet" },
-  { key: "feasibility", label: "Feasibility", stages: ["feasibility", "waiting_customer"], view: "feasibility", hint: "Testing team checks the tests (or waits for details from the customer)" },
-  { key: "reply", label: "Reply", stages: ["reply", "confirmed"], view: "reply", hint: "Accounts / Marketing send the feasibility reply (then wait for the quote request)" },
+  { key: "received", label: "Received", stages: ["new"], view: "feasibility", hint: "The testing team has not started on it yet" },
+  {
+    key: "feasibility",
+    label: "Feasibility & reply",
+    stages: ["feasibility", "waiting_customer", "reply", "confirmed"],
+    view: "feasibility",
+    hint: "The testing team checks the tests and hours, then Accounts / Marketing reply to the customer",
+  },
   { key: "quote", label: "Quote", stages: ["quote"], view: "quote", hint: "Accounts / Marketing prepare and send the quotation" },
   { key: "followup", label: "Follow-up", stages: ["followup"], view: "followup", hint: "Quote sent: follow up until the customer decides" },
   { key: "decision", label: "Order", stages: ["won", "lost"], view: "closed", hint: "Won (order received) or lost" },
 ];
-const WAITING_STAGES = ["waiting_customer", "confirmed"];
 
 // Where an enquiry is in QUOTE_STEPS: {index, state} where state is
 // "active" | "waiting" | "won" | "lost" | "stopped" (not feasible / closed)
@@ -106,9 +119,36 @@ export const quoteStepOf = (r) => {
   const index = QUOTE_STEPS.findIndex((s) => s.stages.includes(r.stage));
   if (r.stage === "won") return { index: QUOTE_STEPS.length - 1, state: "won" };
   if (r.stage === "lost") return { index: QUOTE_STEPS.length - 1, state: "lost" };
-  if (r.stage === "not_feasible") return { index: 2, state: "stopped" };
+  if (r.stage === "not_feasible") return { index: 1, state: "stopped" };
   if (r.stage === "closed") return { index: -1, state: "stopped" };
   return { index, state: WAITING_STAGES.includes(r.stage) ? "waiting" : "active" };
+};
+
+// What has to happen before the next step opens, by workflow stage
+const TO_DO = {
+  new: 'The testing team checks the tests and clicks "Feasibility done"',
+  feasibility: 'The testing team checks the tests and clicks "Feasibility done"',
+  waiting_customer: 'Waiting for details from the customer: click "Customer sent the details", then finish the feasibility check',
+  reply: 'Accounts / Marketing reply to the customer and click "Reply sent"',
+  confirmed: 'Waiting for the customer: click "Customer asked for a quote"',
+  quote: 'Accounts / Marketing send the quotation and click "Quote sent"',
+  followup: 'Follow up until the customer decides, then click "Won" or "Lost"',
+};
+
+/**
+ * The last step (index in QUOTE_STEPS) that can be opened, and why the next ones can't.
+ * Steps already done stay open, so people can look back. Feasibility is always open: work on
+ * a received enquiry starts there. hasDraft: a draft quotation was prepared (closed enquiries).
+ */
+export const openSteps = (r, { hasDraft = false } = {}) => {
+  const { index, state } = quoteStepOf(r);
+  const reached = state === "stopped" ? (r.quotation_ref ? 3 : hasDraft ? 2 : 1) : index;
+  const last = Math.max(1, reached);
+  const done = QUOTE_STEPS[Math.max(1, index)]?.label;
+  return {
+    last,
+    why: state === "stopped" ? `This enquiry was ${r.stage === "not_feasible" ? "not feasible" : "closed"}, so it has no further steps` : `Complete "${done}" first. ${TO_DO[r.stage] || ""}`,
+  };
 };
 
 // The period as {from, to} dates (YYYY-MM-DD) for the API, from the same

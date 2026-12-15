@@ -13,6 +13,7 @@
 
 const { db } = require("../../db");
 const testLines = require("./testLines");
+const { isLocalAi } = require("../intake/localAi");
 
 const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => rows);
 
@@ -81,7 +82,7 @@ async function buildDraft(requestId, { by = null, useAi = true } = {}) {
     total,
     customer: JSON.stringify(customer),
     notes: JSON.stringify(notes),
-    ai_model: aiAllowed ? process.env.CLAUDE_QUOTE_MODEL || process.env.CLAUDE_INTAKE_MODEL || "claude-sonnet-5-5" : null,
+    ai_model: aiAllowed ? (isLocalAi() && "local AI") || process.env.CLAUDE_QUOTE_MODEL || process.env.CLAUDE_INTAKE_MODEL || "claude-sonnet-5-5" : null,
     built_by: by,
     status: "draft",
   };
