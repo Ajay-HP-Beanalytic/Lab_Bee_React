@@ -25,13 +25,11 @@ import {
   Radio,
   RadioGroup,
   Select,
-  Tab,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableRow,
-  Tabs,
   TextField,
   Tooltip,
   Typography,
@@ -48,6 +46,9 @@ import VisibilityIcon from "@mui/icons-material/Visibility";
 import CloudDownloadIcon from "@mui/icons-material/CloudDownload";
 import RequestQuoteIcon from "@mui/icons-material/RequestQuote";
 import AutorenewIcon from "@mui/icons-material/Autorenew";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
+import HistoryIcon from "@mui/icons-material/History";
 import { useNavigate } from "react-router-dom";
 import { serverBaseAddress } from "../Pages/APIPage";
 import { UserContext } from "../Pages/UserContext";
@@ -56,7 +57,7 @@ import EnquiryCustomer from "./EnquiryCustomer";
 import TestLinesEditor from "./TestLinesEditor";
 import StandardRefButton from "../FilesStorage/StandardRefButton";
 import StageTrack from "./StageTrack";
-import { STAGES, SERVICE_LABELS, lateness, rupees, rfqReference, formatDateTime } from "./rfqInboxHelpers";
+import { QUOTE_STEPS, STAGES, SERVICE_LABELS, lateness, openSteps, quoteStepOf, rupees, rfqReference, formatDateTime } from "./rfqInboxHelpers";
 
 const EMAIL_ACTION_LABELS = {
   create: "Created the enquiry",
@@ -66,19 +67,19 @@ const EMAIL_ACTION_LABELS = {
 };
 
 // Main actions are buttons; the rest are in the "more" menu
-const MAIN_ACTIONS = ["take", "feasibility_done", "need_info", "info_received", "reply_sent", "recheck", "quote_sent", "followup_note", "won", "lost", "reopen"];
+const MAIN_ACTIONS = ["feasibility_done", "need_info", "info_received", "reply_sent", "quote_sent", "followup_note", "won", "lost", "reopen"];
 const ACTION_COLORS = { feasibility_done: "success", reply_sent: "success", quote_sent: "success", won: "success", lost: "error", need_info: "warning" };
 
 // What each action asks for (the backend checks the same)
 const ACTION_HELP = {
-  take: "You become responsible for this enquiry at this stage.",
   assign: "Give this enquiry to someone in the team for this stage.",
   need_info: "Accounts / Marketing will be asked to get these details from the customer.",
   info_received: "It goes back to the tester who asked for the details.",
   feasibility_done:
     "Accounts / Marketing will be asked to reply to the customer (with the quote, if the customer asked for one). What can't be done is saved in the Future Scope register for management and left out of the quote.",
   reply_sent: "Send the reply from Outlook first, then record it here.",
-  recheck: "It goes back to the testing team to check again. The tests return to the quote and this check's Future Scope items are removed.",
+  recheck:
+    "It goes back to the testing team to check again. Tests marked as not possible return to the quote, and this check's Future Scope items are removed. A quotation already saved is not changed.",
   quote_requested: "Use this when the customer asks for a price.",
   quote_sent: "Send the quote from Outlook first. You will follow it up until it is won or lost.",
   followup_note: "Record a call or email with the customer and when to follow up next.",
@@ -93,7 +94,8 @@ const ACTION_HELP = {
 
 const EVENT_TEXT = {
   created: () => "Enquiry received",
-  take: () => "Took it",
+  take: () => "Took it", // until 15 Dec 2026
+  handling: () => "Started working on it",
   assign: (e) => `Assigned to ${e.data?.owner_name || "someone"}`,
   need_info: () => "Asked for details from the customer",
   info_received: () => "Customer sent the details",
@@ -235,6 +237,44 @@ function NotPossibleList({ form, setForm, reasons }) {
   );
 }
 
+// What Lab Bee found on the tests, to start the feasibility form with
+const CANNOT = (l) => l.feasibility?.verdict === "cannot" || l.nabl?.suggested === "not_feasible";
+const feasibilityStart = (lines, tests, reasons) => {
+  const byId = new Map(lines.map((l) => [l.test_id, l]));
+  const quoted = lines.filter((l) => !l.excluded);
+  const cannot = quoted.filter(CANNOT);
+  return {
+    result: cannot.length ? (cannot.length === quoted.length ? "not_feasible" : "partly_feasible") : "feasible",
+    nf: tests.map((t) => {
+      const l = byId.get(t.id);
+      const on = cannot.includes(l);
+      return {
+        test_id: t.id,
+        requirement: t.test_name,
+        on,
+        reason: on && reasons.includes(l.feasibility?.future_reason) ? l.feasibility.future_reason : "",
+        detail: on ? l.feasibility?.future_detail || "" : "",
+      };
+    }),
+    extra: [],
+  };
+};
+
+// What the customer still has to give: what the AI found missing in the emails, and
+// the values the hours and the vibration force can't be worked out without
+const missingText = (request, lines) => {
+  const perTest = lines
+    .filter((l) => !l.excluded)
+    .map((l) => {
+      const need = (l.working?.missing || []).map((m) => m.replace(/ \(or .*\)$/, "").toLowerCase());
+      const level = (l.feasibility?.checks || []).find((c) => c.label === "Vibration force" && c.state === "unknown" && /not found/.test(c.text));
+      if (level) need.push(level.text.replace(/ not found.*/, "").replace(/^./, (x) => x.toLowerCase()));
+      return need.length ? `${l.name}: ${need.join(", ")}` : null;
+    })
+    .filter(Boolean);
+  return [...new Set([...(request.missing_fields || []), ...perTest])].join("\n");
+};
+
 //Form for one workflow action
 function ActionDialog({ action, data, onClose, onDone }) {
   const r = data.request;
@@ -242,6 +282,27 @@ function ActionDialog({ action, data, onClose, onDone }) {
   const [form, setForm] = useState({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [lines, setLines] = useState(null); // the tests as checked by Lab Bee; null = not loaded
+
+  // The feasibility form and "Need details" start with what Lab Bee found; a person changes it as needed
+  useEffect(() => {
+    setLines(null);
+    if (!["feasibility_done", "need_info"].includes(action?.key)) return undefined;
+    let current = true;
+    axios
+      .get(`${serverBaseAddress}/api/enquiries/${r.id}/test-lines`)
+      .then((res) => {
+        if (!current) return;
+        setLines(res.data.lines);
+        if (action.key === "need_info") setForm({ note: missingText(r, res.data.lines) });
+        else setForm(feasibilityStart(res.data.lines, data.tests || [], wf.notFeasibleReasons || []));
+      })
+      .catch(() => current && setLines([])); // the form still works without it
+    return () => {
+      current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [action]);
 
   useEffect(() => {
     if (!action) return;
@@ -308,8 +369,11 @@ function ActionDialog({ action, data, onClose, onDone }) {
     </FormControl>
   );
 
+  const waitingForLines = ["feasibility_done", "need_info"].includes(action.key) && !lines;
+  const unable = (lines || []).filter((l) => !l.excluded && CANNOT(l));
+  const open = (lines || []).filter((l) => !l.excluded && !CANNOT(l) && l.problems.length);
+
   const body = {
-    take: null,
     assign: (
       <>
         <FormControl fullWidth size="small" sx={{ mt: 1 }} required>
@@ -329,6 +393,18 @@ function ActionDialog({ action, data, onClose, onDone }) {
     info_received: note("What the customer sent (optional)"),
     feasibility_done: (
       <>
+        {unable.length > 0 && (
+          <Alert severity="warning" sx={{ mb: 1 }}>
+            Lab Bee marked {unable.length === 1 ? "this test" : `these ${unable.length} tests`} as not possible as asked. Check, and change it if you know better:{" "}
+            {unable.map((l) => l.name).join(", ")}.
+          </Alert>
+        )}
+        {open.length > 0 && (
+          <Alert severity="info" sx={{ mb: 1 }}>
+            Still open on {open.length} {open.length === 1 ? "test" : "tests"}: {open.slice(0, 5).map((l) => l.name).join(", ")}
+            {open.length > 5 ? " …" : ""}. You can go on; the draft quote lists what is open.
+          </Alert>
+        )}
         <RadioGroup
           row
           value={form.result || ""}
@@ -462,7 +538,7 @@ function ActionDialog({ action, data, onClose, onDone }) {
   }[action.key];
 
   return (
-    <Dialog open onClose={() => !saving && onClose()} maxWidth={action.key === "feasibility_done" ? "md" : "sm"} fullWidth>
+    <Dialog open PaperProps={{ sx: { textAlign: "left" } }} onClose={() => !saving && onClose()} maxWidth={action.key === "feasibility_done" ? "md" : "sm"} fullWidth>
       <DialogTitle fontWeight={700}>
         {action.label} - {rfqReference(r)}
       </DialogTitle>
@@ -470,7 +546,7 @@ function ActionDialog({ action, data, onClose, onDone }) {
         <Typography variant="body2" color="text.secondary" mb={1}>
           {ACTION_HELP[action.key]}
         </Typography>
-        {body}
+        {waitingForLines ? <CircularProgress size={22} /> : body}
         {error && (
           <Alert severity="error" sx={{ mt: 2 }}>
             {error}
@@ -481,11 +557,137 @@ function ActionDialog({ action, data, onClose, onDone }) {
         <Button onClick={onClose} disabled={saving} color="inherit">
           Cancel
         </Button>
-        <Button variant="contained" color={ACTION_COLORS[action.key] || "primary"} onClick={submit} disabled={saving}>
+        <Button variant="contained" color={ACTION_COLORS[action.key] || "primary"} onClick={submit} disabled={saving || waitingForLines}>
           {saving ? "Saving…" : action.label}
         </Button>
       </DialogActions>
     </Dialog>
+  );
+}
+
+// The team an enquiry waits for while nobody has it
+const teamText = (r) =>
+  ["new", "feasibility"].includes(r.stage) && r.departments !== "SERVICES"
+    ? `${(r.departments || "TS1,TS2").replace(",", " / ")} Testing`
+    : "Accounts / Marketing";
+
+const lastEvent = (data, action) => [...data.events].reverse().find((e) => e.action === action);
+const byWhom = (e) => (e ? `${e.user_name ? `${e.user_name}, ` : ""}${formatDateTime(e.created_at)}` : "");
+
+// Feasibility & reply: where the step is (check → reply) and what comes next
+function FeasibilityStatus({ data }) {
+  const r = data.request;
+  const result = r.feasibility_result ? data.workflow.feasibilityResults[r.feasibility_result] : null;
+  const done = lastEvent(data, "feasibility_done");
+  const reply = lastEvent(data, "reply_sent");
+  const notFeasible = r.feasibility_result === "not_feasible";
+  const checked = result ? `${result}${done ? ` (${byWhom(done)})` : ""}.${done?.note ? ` ${done.note}` : ""}` : "";
+  if (["new", "feasibility"].includes(r.stage)) {
+    const back = lastEvent(data, "recheck");
+    const again = back && (!done || new Date(back.created_at) >= new Date(done.created_at));
+    return (
+      <Alert severity="info" sx={{ mb: 1.5 }}>
+        {again && (
+          <>
+            Sent back to check again ({byWhom(back)}): {back.note}
+            <br />
+          </>
+        )}
+        <b>1. Testing team:</b> look at each test below and correct what is wrong, then click "Feasibility done", or "Need details from customer" if
+        something is missing. <b>2. Accounts / Marketing</b> then reply to the customer.
+      </Alert>
+    );
+  }
+  if (r.stage === "waiting_customer")
+    return (
+      <Alert severity="warning" sx={{ mb: 1.5 }}>
+        <b>Waiting for the customer.</b> Asked for ({byWhom(lastEvent(data, "need_info"))}):
+        <Box sx={{ whiteSpace: "pre-line" }}>{lastEvent(data, "need_info")?.note}</Box>
+      </Alert>
+    );
+  if (r.stage === "reply")
+    return (
+      <Alert severity={notFeasible ? "warning" : "info"} sx={{ mb: 1.5 }}>
+        <b>Checked:</b> {checked} <b>Now Accounts / Marketing:</b>{" "}
+        {notFeasible
+          ? "send the regret email from Outlook, then click \"Reply sent\" to close the enquiry. Marked by mistake, or the customer changes the requirement? Use \"Back to feasibility check\"."
+          : "send the feasibility reply from Outlook, then click \"Reply sent\"."}
+      </Alert>
+    );
+  if (!result && !reply) return null;
+  return (
+    <Alert severity={notFeasible ? "warning" : "success"} sx={{ mb: 1.5 }}>
+      {checked && (
+        <>
+          <b>Checked:</b> {checked}{" "}
+        </>
+      )}
+      {reply && (
+        <>
+          <b>Reply sent:</b> {byWhom(reply)}.{" "}
+        </>
+      )}
+      {r.stage === "confirmed" && "Waiting for the customer to ask for a quote."}
+    </Alert>
+  );
+}
+
+const NotReached = ({ children }) => (
+  <Typography variant="body2" color="text.secondary">
+    {children}
+  </Typography>
+);
+
+// Follow-up: the quote that was sent and every contact with the customer since
+function FollowupStep({ data }) {
+  const r = data.request;
+  const sent = lastEvent(data, "quote_sent");
+  if (!sent) return <NotReached>The follow-up starts when the quote is sent ("Quote sent").</NotReached>;
+  const notes = data.events.filter((e) => e.action === "followup_note").reverse();
+  return (
+    <>
+      <Section title="Quote sent">
+        <Grid container spacing={1.5}>
+          <Field label="Quotation" value={r.quotation_ref} />
+          <Field label="Value (excl. GST)" value={r.quote_value != null ? rupees(r.quote_value) : null} />
+          <Field label="Sent" value={byWhom(sent)} />
+          <Field label="Next follow-up" value={r.next_followup_at ? moment(r.next_followup_at).format("DD MMM YYYY") : null} />
+        </Grid>
+      </Section>
+      <Section title={`Follow-ups (${notes.length})`}>
+        {notes.length === 0 && <NotReached>None yet. Use "Log follow-up" after a call or email.</NotReached>}
+        {notes.map((e) => (
+          <Box key={e.id} mb={1}>
+            <Typography variant="caption" color="text.secondary">
+              {byWhom(e)} · {e.data?.method || "other"}
+            </Typography>
+            <Typography variant="body2" sx={{ whiteSpace: "pre-line" }}>
+              {e.note}
+            </Typography>
+          </Box>
+        ))}
+      </Section>
+    </>
+  );
+}
+
+// Order: won or lost
+function OrderStep({ data }) {
+  const r = data.request;
+  if (!["won", "lost"].includes(r.stage)) return <NotReached>Not decided yet. "Won" or "Lost" is recorded when the customer decides.</NotReached>;
+  const e = lastEvent(data, r.stage);
+  return (
+    <>
+      <Alert severity={r.stage === "won" ? "success" : "error"} sx={{ mb: 2 }}>
+        {r.stage === "won" ? "Won" : `Lost: ${r.outcome_reason || "no reason given"}`} ({byWhom(e)})
+      </Alert>
+      <Grid container spacing={1.5}>
+        {r.stage === "won" && <Field label="PO number" value={r.po_number} />}
+        {r.stage === "won" && <Field label="Order value (excl. GST)" value={r.won_value != null ? rupees(r.won_value) : null} />}
+        <Field label="Quotation" value={r.quotation_ref} />
+        <Field label="Note" value={e?.note} />
+      </Grid>
+    </>
   );
 }
 
@@ -496,7 +698,8 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState("summary");
+  const [step, setStep] = useState("received"); // the step shown (QUOTE_STEPS); looking does not move the enquiry
+  const [side, setSide] = useState(null); // "emails" | "timeline" shown instead of the step
   const [confirmAi, setConfirmAi] = useState(false);
   const [working, setWorking] = useState(false);
   const [actionResult, setActionResult] = useState(null);
@@ -526,12 +729,34 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
   useEffect(() => {
     if (open && requestId) {
       setActionResult(null);
-      setTab("summary");
+      setSide(null);
       setData(null);
       load();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, requestId]);
+
+  // Opens at the step the enquiry is in, and follows it when an action moves it
+  const stage = data?.request.stage;
+  const currentIndex = stage ? Math.max(0, quoteStepOf(data.request).index) : 0;
+  const currentStep = QUOTE_STEPS[currentIndex].key;
+  useEffect(() => {
+    if (stage) setStep(currentStep);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, data?.request.id]);
+  // Steps after the current one are locked until it is done
+  const steps = data ? openSteps(data.request, { hasDraft: !!draft }) : null;
+  const [locked, setLocked] = useState(""); // why a locked step does not open
+  useEffect(() => setLocked(""), [stage, requestId, step]);
+  const view = (key) => {
+    if (steps && QUOTE_STEPS.findIndex((s) => s.key === key) > steps.last) {
+      setLocked(`"${QUOTE_STEPS.find((s) => s.key === key).label}" is locked. ${steps.why}.`);
+      return;
+    }
+    setLocked("");
+    setSide(null);
+    setStep(key);
+  };
 
   const runConfidentialAction = async (kind) => {
     setWorking(true);
@@ -552,21 +777,9 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
     }
   };
 
-  const startAction = async (a) => {
+  const startAction = (a) => {
     setMenuAnchor(null);
-    if (a.key !== "take") return setAction(a);
-    // "Take it" needs no form
-    setWorking(true);
-    try {
-      await axios.post(`${serverBaseAddress}/api/enquiries/${requestId}/actions/take`, {});
-      setActionResult({ severity: "success", msg: "You have this enquiry now." });
-      await load();
-      onChanged?.();
-    } catch (err) {
-      setActionResult({ severity: "error", msg: err.response?.data?.error || "Failed" });
-    } finally {
-      setWorking(false);
-    }
+    setAction(a);
   };
 
   const actionDone = async (a) => {
@@ -639,15 +852,15 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
   };
 
   const r = data?.request;
+  const notFeasible = r?.feasibility_result === "not_feasible"; // nothing to quote
   const flags = r?.request_flags || {};
   const missing = r?.missing_fields || [];
   const actions = data?.workflow.actions || [];
   // "Customer asked for a quote" is the next step only while waiting for it
-  const isMain = (a) => MAIN_ACTIONS.includes(a.key) || (a.key === "quote_requested" && r?.stage === "confirmed");
+  const isMain = (a) => MAIN_ACTIONS.includes(a.key) || (a.key === "quote_requested" && r?.stage === "confirmed") || (a.key === "recheck" && notFeasible);
   const mainActions = actions.filter(isMain);
   const moreActions = actions.filter((a) => !isMain(a));
   const late = r ? lateness(r) : null;
-  const notFeasible = r?.feasibility_result === "not_feasible"; // nothing to quote
 
   // Timeline: workflow events and emails, oldest first
   const timeline = useMemo(() => {
@@ -667,10 +880,11 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
     }
     return map;
   }, [data]);
+  const viewIndex = QUOTE_STEPS.findIndex((s) => s.key === step);
   const unstoredEmails = (data?.emails || []).filter((m) => (m.attachment_names || []).length && !filesByEmail[m.id]);
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth scroll="paper">
+    <Dialog open={open} PaperProps={{ sx: { textAlign: "left" } }} onClose={onClose} maxWidth="lg" fullWidth scroll="paper">
       <DialogTitle sx={{ pr: 6, pb: 1 }}>
         <Box display="flex" alignItems="center" gap={1} flexWrap="wrap">
           <Typography variant="h6" fontWeight={700} color="#003366" component="span">
@@ -698,7 +912,7 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
         </Box>
         {r && (
           <Typography variant="body2" color="text.secondary" mt={0.5}>
-            {r.owner_name ? `With ${r.owner_name}` : STAGES[r.stage]?.closed ? "" : "Not taken yet"}
+            {r.owner_name ? `With ${r.owner_name}` : STAGES[r.stage]?.closed ? "" : `Waiting for ${teamText(r)}`}
             {late && (
               <Typography component="span" variant="body2" color={late.late ? "error" : "text.secondary"} fontWeight={late.late ? 700 : 400}>
                 {r.owner_name || !STAGES[r.stage]?.closed ? " · " : ""}
@@ -710,7 +924,12 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
             {r.outcome_reason && ` · ${r.outcome_reason}`}
           </Typography>
         )}
-        {r && <StageTrack request={r} late={!!late?.late} compact={false} />}
+        {r && <StageTrack request={r} late={!!late?.late} compact={false} viewing={side ? null : step} onView={view} steps={steps} />}
+        {locked && (
+          <Alert severity="info" icon={<LockIcon fontSize="small" />} sx={{ mt: 1, py: 0 }} onClose={() => setLocked("")}>
+            {locked}
+          </Alert>
+        )}
         <IconButton onClick={onClose} sx={{ position: "absolute", right: 8, top: 8 }}>
           <CloseIcon />
         </IconButton>
@@ -723,7 +942,7 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
             <Button
               key={a.key}
               size="small"
-              variant={a.key === "take" || ACTION_COLORS[a.key] === "success" ? "contained" : "outlined"}
+              variant={ACTION_COLORS[a.key] === "success" ? "contained" : "outlined"}
               color={ACTION_COLORS[a.key] || "primary"}
               onClick={() => startAction(a)}
               disabled={working}
@@ -749,13 +968,25 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
         </Box>
       )}
 
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ px: 2, borderBottom: 1, borderColor: "divider", minHeight: 40, "& .MuiTab-root": { minHeight: 40, textTransform: "none" } }}>
-        <Tab value="summary" label="Summary" />
-        <Tab value="tests" label="Tests & hours" />
-        <Tab value="emails" label={`Emails & files${data ? ` (${data.emails.length} / ${data.attachments.length})` : ""}`} />
-        <Tab value="quote" label={draft ? `Quote (${rupees(draft.total)})` : "Quote"} />
-        <Tab value="timeline" label="Timeline" />
-      </Tabs>
+      {/* What is shown, and the two views that belong to every step */}
+      <Box px={3} py={0.75} display="flex" alignItems="center" gap={1} flexWrap="wrap" borderTop={1} borderBottom={1} borderColor="divider">
+        <Typography variant="subtitle1" fontWeight={700} color="#003366">
+          {side === "emails" ? "Emails & files" : side === "timeline" ? "Timeline" : QUOTE_STEPS.find((s) => s.key === step)?.label}
+        </Typography>
+        {r && (side || step !== currentStep) && (
+          <Button size="small" onClick={() => view(currentStep)}>
+            {side ? "Back to" : "The enquiry is at"} {QUOTE_STEPS[currentIndex].label}
+          </Button>
+        )}
+        <Box ml="auto" display="flex" gap={1}>
+          <Button size="small" variant={side === "emails" ? "contained" : "text"} startIcon={<EmailIcon />} onClick={() => setSide(side === "emails" ? null : "emails")}>
+            Emails & files{data ? ` (${data.emails.length} / ${data.attachments.length})` : ""}
+          </Button>
+          <Button size="small" variant={side === "timeline" ? "contained" : "text"} startIcon={<HistoryIcon />} onClick={() => setSide(side === "timeline" ? null : "timeline")}>
+            Timeline
+          </Button>
+        </Box>
+      </Box>
 
       <DialogContent>
         {loading && !data && (
@@ -770,14 +1001,8 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
           </Alert>
         )}
 
-        {r && tab === "summary" && (
+        {r && !side && step === "received" && (
           <>
-            {r.stage === "reply" && notFeasible && (
-              <Alert severity="warning" sx={{ mb: 2 }}>
-                Not feasible: Accounts / Marketing send the regret email, then click "Reply sent" to close the enquiry. If it was marked by mistake or the
-                customer changes the requirement, use "Back to feasibility check".
-              </Alert>
-            )}
             {/* Confidential: staff choose AI or manual */}
             {r.is_confidential === 1 && (
               <Paper variant="outlined" sx={{ p: 2, mb: 2.5, borderColor: "error.light", bgcolor: "#fff8f8" }}>
@@ -931,9 +1156,24 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
           </>
         )}
 
-        {r && requestId && tab === "tests" && <TestLinesEditor requestId={requestId} readOnly={!!STAGES[r.stage]?.closed} onChanged={load} />}
+        {r && requestId && !side && step === "feasibility" && (
+          <>
+            <FeasibilityStatus data={data} />
+            <TestLinesEditor
+              requestId={requestId}
+              readOnly={!!STAGES[r.stage]?.closed}
+              onChanged={() => {
+                load();
+                onChanged?.();
+              }}
+            />
+          </>
+        )}
 
-        {r && tab === "emails" && (
+        {r && !side && step === "followup" && <FollowupStep data={data} />}
+        {r && !side && step === "decision" && <OrderStep data={data} />}
+
+        {r && side === "emails" && (
           <>
             {unstoredEmails.length > 0 && (
               <Alert
@@ -1009,7 +1249,7 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
           </>
         )}
 
-        {r && tab === "quote" && (
+        {r && !side && step === "quote" && (
           <Box>
             <EnquiryCustomer requestId={requestId} onChanged={load} />
             <Box display="flex" gap={1} alignItems="center" flexWrap="wrap" mb={1.5}>
@@ -1042,7 +1282,7 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
             </Box>
             {!draft && canQuote && !notFeasible && (
               <Typography variant="body2" color="text.secondary">
-                The draft quote is prepared when the enquiry reaches the Quote stage (feasibility done and the customer asked for a
+                The draft quote is prepared when the enquiry reaches the Quote step (feasibility done and the customer asked for a
                 quote). You can also prepare it now.
               </Typography>
             )}
@@ -1130,7 +1370,7 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
           </Box>
         )}
 
-        {r && tab === "timeline" && (
+        {r && side === "timeline" && (
           <Box>
             {timeline.map((item) => (
               <Box key={`${item.kind}-${item.kind === "event" ? item.e.id : item.m.id}`} display="flex" gap={2} pb={1.5}>
@@ -1176,8 +1416,25 @@ export default function RfqRequestDetails({ requestId, open, onClose, onChanged 
         )}
       </DialogContent>
 
-      <DialogActions>
-        <Button onClick={onClose}>Close</Button>
+      <DialogActions sx={{ px: 3 }}>
+        {r && !side && (
+          <>
+            <Button startIcon={<ArrowBackIcon />} disabled={viewIndex === 0} onClick={() => view(QUOTE_STEPS[viewIndex - 1].key)}>
+              {viewIndex > 0 ? QUOTE_STEPS[viewIndex - 1].label : "Back"}
+            </Button>
+            <Button
+              endIcon={steps && viewIndex + 1 > steps.last && viewIndex < QUOTE_STEPS.length - 1 ? <LockIcon fontSize="small" /> : <ArrowForwardIcon />}
+              color={steps && viewIndex + 1 > steps.last ? "inherit" : "primary"}
+              disabled={viewIndex === QUOTE_STEPS.length - 1}
+              onClick={() => view(QUOTE_STEPS[viewIndex + 1].key)}
+            >
+              {viewIndex < QUOTE_STEPS.length - 1 ? QUOTE_STEPS[viewIndex + 1].label : "Next"}
+            </Button>
+          </>
+        )}
+        <Button onClick={onClose} color="inherit" sx={{ ml: "auto !important" }}>
+          Close
+        </Button>
       </DialogActions>
 
       {data && <ActionDialog action={action} data={data} onClose={() => setAction(null)} onDone={actionDone} />}

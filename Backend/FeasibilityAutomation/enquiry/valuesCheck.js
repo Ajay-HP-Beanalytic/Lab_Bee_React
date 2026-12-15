@@ -9,13 +9,32 @@ const UNIT_MINUTES = [
   [/^(min|mins|minute|minutes)$/, 1],
   [/^(s|sec|secs|second|seconds)$/, 1 / 60],
 ];
+const TIME_UNIT = "(?:days?|d|hours?|hrs?|h|minutes?|mins?|min|seconds?|secs?|s)";
+const minutesOf = (n, unit) => Number(n) * (UNIT_MINUTES.find(([re]) => re.test(unit))?.[1] ?? NaN);
 const TIME = /(_min|_sec)$|^minutes_/; // parameters that are a time
 const close = (a, b) => Math.abs(a - b) <= 0.011 * Math.max(1, Math.abs(b));
 
+// Other characters people type for the degree sign ("+50⁰C" is a superscript zero)
+const DEGREE_SIGNS = /[\u2070\u00ba\u02da\u1d52\u2218\u25e6]/g;
+
 const normalise = (text) => {
-  let s = String(text || "").toLowerCase();
+  let s = String(text || "").replace(DEGREE_SIGNS, "°").toLowerCase();
   for (const [word, n] of Object.entries(WORDS)) s = s.replace(new RegExp(`\\b${word}\\b`, "g"), String(n));
-  return s;
+  return s
+    .replace(/\b(\d{1,2}):([0-5]\d)\s*(h|hrs?|hours?)\b/g, (_, h, m, unit) => `${Number(h) + Number(m) / 60} ${unit}`) // "1:30 hours"
+    .replace(/\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b/g, " ") // dates and times of day are not test values
+    .replace(/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b/g, " ");
+};
+
+// A count needs its word in the request: "cycles", "axis" or the direction, "shocks"
+const WORD_FOR = [
+  [/^cycles$/, /cycle/],
+  [/^axes$/, /\bax[ie]s\b|\bx\b|direction|vertical|lateral/],
+  [/^pulses/, /shock|bump|pulse/],
+];
+const sensible = (values, text) => {
+  const s = normalise(text);
+  return Object.fromEntries(Object.entries(values).filter(([k]) => WORD_FOR.every(([key, word]) => !key.test(k) || word.test(s))));
 };
 
 // Every time written with its unit, in minutes ("3 us" and "1 ms" are not test times)
@@ -41,6 +60,20 @@ const temperaturesIn = (s) => {
 };
 const ratesIn = (s) => [...s.matchAll(/(\d+(?:\.\d+)?)\s*(?:°|º|℃|deg)?\s*[ck]?\s*(?:\/|per)\s*min/g)].map((m) => Number(m[1]));
 
+// Ramp rates written in the request, in °C/min ("5 Deg C/min or 10 Deg C/min" = 5 and 10)
+const rampRatesIn = (text) => ratesIn(normalise(text));
+
+// Shocks / bumps per minute, when the customer gives a rate ("2 to 3 bumps per second",
+// "60 shocks/min"). The slowest one, so the hours are never too low.
+const pulseRateIn = (text) => {
+  const m = normalise(text).match(
+    /(\d+(?:\.\d+)?)(?:\s*(?:to|-|–)\s*(\d+(?:\.\d+)?))?\s*(?:bumps?|shocks?|pulses?)\s*(?:per|\/)\s*(s|sec|second|m|min|minute)\b/,
+  );
+  if (!m) return null;
+  const slowest = Math.min(Number(m[1]), Number(m[2] ?? m[1]));
+  return slowest > 0 ? slowest * (m[3].startsWith("s") ? 60 : 1) : null;
+};
+
 /**
  * @param {object} values {name: number} as read by the AI
  * @param {string} text the test's name, procedure and conditions as the customer wrote them
@@ -62,10 +95,10 @@ const keepWrittenValues = (values, text) => {
     else if (/temp$/.test(name)) written = temperatures.some((n) => close(n, v));
     else if (/ramp_(up_|down_)?rate$/.test(name)) written = rates.some((n) => close(n, v));
     else written = numbers.some((n) => close(n, v)) || (name === "axes" && v === 3 && /\bx\b.{0,6}\by\b.{0,8}\bz\b/.test(s));
-    if (written) kept[name] = value;
-    else removed.push(name);
+    if (written && Object.keys(sensible({ [name]: value }, text)).length) kept[name] = value;
+    else if (v) removed.push(name); // a 0 only means "not given"
   }
   return { values: kept, removed };
 };
 
-module.exports = { keepWrittenValues };
+module.exports = { normalise, sensible, TIME_UNIT, minutesOf, keepWrittenValues, pulseRateIn, rampRatesIn };

@@ -7,19 +7,22 @@
 //     standard is the one asked for - same number, same edition / revision when
 //     both give one, same test number / method when both give one;
 //   - can we do it: chambers linked to the test type (chamber_test_types) that
-//     take the unit (size, weight) and the temperatures asked for; a test type
-//     without chambers (EMI, chemical…) is done if it has a price or a scope line;
+//     take every unit of the test (size, weight) and the temperatures asked for
+//     (chamberFit.js); a test type without chambers (EMI, chemical…) is done if it
+//     has a price or a scope line;
 //   - a scope test is NABL only in a NABL-accredited chamber.
 // The testing team confirms or changes it per test (feasibility_request_tests.nabl_status).
 
 const { db } = require("../../db");
 const { squash, findDesignation } = require("../standards/standardsLibrary");
 const { parseReference } = require("../standards/standardLocator");
+const { unitsOf, fitOf } = require("./chamberFit");
+const { combinedChambers } = require("./feasibilityPlan");
+const { loadChambers, addCalibration } = require("../ChamberSpecsAPI");
 
 const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => rows);
 
 const LABELS = { nabl: "NABL", non_nabl: "Non-NABL" };
-const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 const list = (items, max = 4) => (items.length > max ? `${items.slice(0, max).join("; ")} and ${items.length - max} more` : items.join("; "));
 
 // Every standard named in a scope cell ("IEC 60068-2-1 & IS 9000 (Part 3)"),
@@ -67,19 +70,16 @@ function sameStandard(asked, scope) {
 
 // Scope lines and chambers per test type, read once per listing
 async function loadNablContext() {
-  const [scope, chambers, priced] = await Promise.all([
+  const [scope, specs, links, priced, types] = await Promise.all([
     query(
       `SELECT s.id, s.test_name, s.standard, l.test_type_id
        FROM lab_scope s JOIN lab_scope_test_types l ON l.scope_id = s.id
        WHERE s.is_active = 1 AND s.is_withdrawn = 0`,
     ),
-    query(
-      `SELECT c.id, c.chamber_name, c.is_nabl_accredited, c.length_cm, c.width_cm, c.height_cm, c.max_load_kg,
-              c.temp_min_celsius, c.temp_max_celsius, x.test_type_id
-       FROM ts1_chamber_spec c JOIN chamber_test_types x ON x.chamber_spec_id = c.id
-       WHERE c.is_active = 1`,
-    ),
+    loadChambers().then(addCalibration), // with the status and the calibration of each
+    query("SELECT chamber_spec_id, test_type_id FROM chamber_test_types"),
     query("SELECT DISTINCT l.test_type_id FROM test_price_test_types l JOIN test_prices p ON p.id = l.price_id WHERE p.is_active = 1"),
+    query("SELECT id, code FROM test_types"),
   ]);
   const group = (rows, map = (r) => r) => {
     const m = new Map();
@@ -89,55 +89,19 @@ async function loadNablContext() {
     }
     return m;
   };
+  const active = specs.filter((c) => c.is_active);
+  const byId = new Map(active.map((c) => [c.id, c]));
+  const chambersByType = group(links.filter((l) => byId.has(l.chamber_spec_id)), (l) => byId.get(l.chamber_spec_id));
+  // A combined test needs both machines: the pairs recorded on the TS1 Chambers page
+  const pairs = combinedChambers(active);
+  const combined = types.find((t) => t.code === "COMB");
+  if (pairs.length && combined) chambersByType.set(combined.id, pairs);
   return {
     scopeByType: group(scope, (r) => ({ ...r, parsed: standardsIn(r.standard) })),
-    chambersByType: group(chambers),
+    chambersByType,
+    codeOf: new Map(types.map((t) => [t.id, t.code])),
     pricedTypes: new Set(priced.map((p) => p.test_type_id)),
   };
-}
-
-// What the test needs from a chamber, from the enquiry's test row and its values
-function needsOf(t, values) {
-  const temps = ["target_temp", "high_temp", "low_temp"].map((k) => num(values?.[k])).filter((v) => v !== null);
-  const dims = [t.eut_length_cm, t.eut_width_cm, t.eut_height_cm].map(num);
-  return {
-    dims: dims.every((d) => d && d > 0) ? dims : null,
-    weight: num(t.eut_weight_kg),
-    tmax: temps.length ? Math.max(...temps) : null,
-    tmin: temps.length ? Math.min(...temps) : null,
-  };
-}
-
-const sorted = (a) => [...a].sort((x, y) => y - x);
-
-// What stops a chamber from taking the test ([] = it can)
-function limitsOf(c, need) {
-  const out = [];
-  const box = [c.length_cm, c.width_cm, c.height_cm].map(num);
-  if (need.dims && box.every((d) => d && d > 0)) {
-    const [e, k] = [sorted(need.dims), sorted(box)];
-    if (e.some((d, i) => d > k[i])) out.push("size");
-  }
-  if (need.weight && num(c.max_load_kg) && need.weight > num(c.max_load_kg)) out.push("weight");
-  if (need.tmax !== null && num(c.temp_max_celsius) !== null && need.tmax > num(c.temp_max_celsius)) out.push("high");
-  if (need.tmin !== null && num(c.temp_min_celsius) !== null && need.tmin < num(c.temp_min_celsius)) out.push("low");
-  return out;
-}
-
-// Why no chamber can take it, in words
-function whyNoChamber(chambers, need) {
-  const why = [];
-  const each = chambers.map((c) => limitsOf(c, need));
-  const nobody = (kind) => each.every((l) => l.includes(kind));
-  if (nobody("size")) {
-    const biggest = chambers.map((c) => [c.length_cm, c.width_cm, c.height_cm].map(num)).filter((b) => b.every(Boolean)).sort((a, b) => b[0] * b[1] * b[2] - a[0] * a[1] * a[2])[0];
-    why.push(`the unit (${need.dims.join(" × ")} cm) is bigger than every chamber${biggest ? ` (largest ${biggest.join(" × ")} cm)` : ""}`);
-  }
-  if (nobody("weight")) why.push(`the unit (${need.weight} kg) is heavier than any chamber takes (max ${Math.max(...chambers.map((c) => num(c.max_load_kg) || 0))} kg)`);
-  if (nobody("high")) why.push(`${need.tmax} °C is above every chamber (max ${Math.max(...chambers.map((c) => num(c.temp_max_celsius) ?? -Infinity))} °C)`);
-  if (nobody("low")) why.push(`${need.tmin} °C is below every chamber (min ${Math.min(...chambers.map((c) => num(c.temp_min_celsius) ?? Infinity))} °C)`);
-  if (!why.length) why.push("no single chamber meets the size, weight and temperatures together");
-  return why;
 }
 
 /**
@@ -145,26 +109,29 @@ function whyNoChamber(chambers, need) {
  * @param t      the enquiry test row (feasibility_request_tests)
  * @param typeId its test type (as worked out by testLines.computeLine)
  * @param values the customer's values (temperatures…)
- * @returns {{suggested: 'nabl'|'non_nabl'|'check'|'not_feasible'|null, reasons: string[], scope: string[], chambers: string[]}}
+ * @param euts   the enquiry's units (feasibility_request_euts)
+ * @param known  the result of fitOf() for this test, when it was already worked out
+ * @returns {{suggested: 'nabl'|'non_nabl'|'check'|'not_feasible'|null, reasons: string[], scope: string[], chambers: string[], fit: object}}
+ *   fit: can our chambers take it (chamberFit.js)
  */
-function suggestNabl(t, typeId, values, ctx) {
-  const out = { suggested: null, reasons: [], scope: [], chambers: [] };
+function suggestNabl(t, typeId, values, ctx, euts, known = null) {
+  const out = { suggested: null, reasons: [], scope: [], chambers: [], fit: { result: null, reasons: [], unchecked: [], chambers: [] } };
   if (!typeId) {
     out.reasons.push("Choose the test type first");
     return out;
   }
   const scopeLines = ctx.scopeByType.get(typeId) || [];
   const chambers = ctx.chambersByType.get(typeId) || [];
-  const need = needsOf(t, values);
-  const fit = chambers.filter((c) => !limitsOf(c, need).length);
+  const { usable: fit, kinds, ...can } = known || fitOf(chambers, unitsOf(t, euts), values, ctx.codeOf.get(typeId)); // eslint-disable-line no-unused-vars
+  out.fit = can;
   const nablFit = fit.filter((c) => c.is_nabl_accredited);
   out.chambers = fit.map((c) => `${c.chamber_name}${c.is_nabl_accredited ? "" : " (non-NABL)"}`);
   out.scope = [...new Set(scopeLines.map((s) => s.standard))];
 
   // can we do it at all?
-  if (chambers.length && !fit.length) {
+  if (can.result === "cannot") {
     out.suggested = "not_feasible";
-    out.reasons.push(`No chamber can take it: ${whyNoChamber(chambers, need).join("; ")}`);
+    out.reasons.push(`No chamber can take it: ${can.reasons.join("; ")}`);
     return out;
   }
   if (!chambers.length && !ctx.pricedTypes.has(typeId) && !scopeLines.length) {
@@ -207,7 +174,7 @@ function suggestNabl(t, typeId, values, ctx) {
       if (best.caveats.length) out.reasons.push(`Check: ${best.caveats.join("; ")}`);
     }
   }
-  if (out.suggested === "non_nabl" && fit.length) out.reasons.push(`Can be done in: ${list(out.chambers, 3)}`);
+  if (out.suggested === "non_nabl" && can.result === "can") out.reasons.push(`Can be done in: ${list(out.chambers, 3)}`);
   return out;
 }
 
@@ -215,8 +182,8 @@ function suggestNabl(t, typeId, values, ctx) {
  * The NABL part of a quote line: the suggestion, and the status used (the
  * testing team's choice, else the suggestion when it is NABL / Non-NABL).
  */
-function nablOf(t, typeId, values, ctx) {
-  const s = suggestNabl(t, typeId, values, ctx);
+function nablOf(t, typeId, values, ctx, euts, known = null) {
+  const s = suggestNabl(t, typeId, values, ctx, euts, known);
   const chosen = LABELS[t.nabl_status] ? t.nabl_status : null;
   const status = chosen || (LABELS[s.suggested] ? s.suggested : null);
   return {

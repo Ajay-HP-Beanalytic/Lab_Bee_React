@@ -65,6 +65,7 @@ const EMPTY_FORM = {
   vibration_freq_min_hz: "",
   vibration_freq_max_hz: "",
   vibration_max_g: "",
+  combined_with: "",
   is_nabl_accredited: false,
   sort_order: "",
   is_active: true,
@@ -95,6 +96,7 @@ const FIELD_LABELS = {
   vibration_freq_min_hz: "Min frequency",
   vibration_freq_max_hz: "Max frequency",
   vibration_max_g: "Max g",
+  combined_with: "Used together with",
   is_nabl_accredited: "NABL",
   sort_order: "Sort order",
   is_active: "Active",
@@ -1019,6 +1021,26 @@ export default function ChamberSpecsManager() {
                 form,
                 setField,
               )}
+              <Grid item xs={12} sm={6}>
+                <TextField
+                  fullWidth
+                  select
+                  size="small"
+                  label="Used together with (combined tests)"
+                  value={form.combined_with || ""}
+                  onChange={(e) => setField("combined_with", e.target.value)}
+                  helperText="The thermal chamber this vibration machine is used with, e.g. VIB-2 with TCC-5"
+                >
+                  <MenuItem value="">None</MenuItem>
+                  {rows
+                    .filter((r) => r.chamber_id !== form.chamber_id)
+                    .map((r) => (
+                      <MenuItem key={r.id} value={r.chamber_id}>
+                        {r.chamber_id} · {r.chamber_name}
+                      </MenuItem>
+                    ))}
+                </TextField>
+              </Grid>
 
               {section("Other")}
               <Grid item xs={6} sm={3}>

@@ -4,6 +4,8 @@ This guide turns your GPU laptop into a small AI server and connects Lab Bee to 
 
 Related documents: [LOCAL_LLM_SERVER_GUIDE.md](LOCAL_LLM_SERVER_GUIDE.md) covers the model already running on the Lab Bee server, and [LOCAL_AI_PROGRESS.md](LOCAL_AI_PROGRESS.md) covers overall status.
 
+**Already set up?** Go to [Start it again (daily use)](#start-it-again-daily-use).
+
 **The three machines.** Every step says which one to use.
 
 | Name in this guide | What it is |
@@ -332,6 +334,56 @@ Don't commit `.env.development`.
 **What the local model gets on the comparison page:** text only, so scanned PDFs and images are not read. Long emails are cut to fit, and the result says so. Emails caught by the confidentiality check are not sent to it, the same rule as for Claude.
 
 **Part 2 is done when** the chat and at least one email comparison both work.
+
+---
+
+# Start it again (daily use)
+
+Use this after a restart or shutdown, once Parts 1 and 2 are done. The downloads, firewall rule and `.env` changes don't need repeating. If you have done Part 3, the DEV PC connects differently: see [Dev after Part 3](#dev-after-part-3).
+
+**1. GPU PC (first).** Connect the charger and log in to Windows. The model starts by itself (step 7). Wait about 20 seconds, then check:
+
+```powershell
+curl.exe -s http://127.0.0.1:8081/health            # {"status":"ok"}
+```
+
+If it doesn't say `ok`, start it and check again:
+
+```powershell
+Start-ScheduledTask 'LabBee LLM'
+```
+
+If it says the task doesn't exist, step 7 was not done. Do step 7, or run this and keep the window open:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\llm\start-llm.ps1
+```
+
+**2. DEV PC.** Check that it can reach the GPU PC:
+
+```powershell
+curl.exe -s http://192.168.0.135:8081/health         # {"status":"ok"}
+```
+
+Then start Lab Bee, backend and frontend together:
+
+```powershell
+cd d:\Lab_Bee_React
+npm run dev
+```
+
+Ask Lab Bee should show **Online · Qwen3.5-4B-Q4_K_M**.
+
+**To stop:** on the DEV PC, press Ctrl+C in the `npm run dev` window. On the GPU PC, use the Stop command in [step 7](#7-start-it-automatically).
+
+**If the GPU PC says `ok` but the DEV PC can't connect,** an office address has probably changed. Run `ipconfig | Select-String IPv4` on both PCs:
+
+| PC | Address on 15 Dec 2026 | If it changed |
+|---|---|---|
+| GPU PC | `192.168.0.135` | Update `LOCAL_LLM_URL` in `Backend/.env.development` and restart the backend (step 9) |
+| DEV PC | `192.168.0.122` | Update the firewall rule on the GPU PC (last command in step 8) |
+
+If neither changed, see [Troubleshooting](#troubleshooting).
 
 ---
 

@@ -115,19 +115,6 @@ const regretPending = (r) => r.stage === "reply" && r.feasibility_result === "no
 // condition on the enquiry.
 // run(ctx) returns { to?, set?, note?, data?, notify?, after? } where set = columns to update.
 const ACTIONS = {
-  take: {
-    label: "Take it",
-    from: OPEN_STAGES,
-    who: "stage",
-    run: ({ request, user }) => {
-      if (request.owner_id === user.id) throw fail(409, "You already have this enquiry");
-      return {
-        to: request.stage === "new" ? "feasibility" : request.stage,
-        set: { owner_id: user.id },
-      };
-    },
-  },
-
   assign: {
     label: "Assign",
     from: OPEN_STAGES,
@@ -229,18 +216,17 @@ const ACTIONS = {
     },
   },
 
-  // Marked not feasible by mistake, or the customer changed the requirement
+  // Something was missed, marked not feasible by mistake, or the customer changed the requirement
   recheck: {
     label: "Back to feasibility check",
-    from: ["reply"],
+    from: ["reply", "confirmed", "quote"],
     who: "involved",
-    when: regretPending,
     run: ({ request, body }) => ({
       to: "feasibility",
       set: { feasibility_result: null, owner_id: null },
       note: required(body.note, "Why it is checked again"),
       after: () => futureScope.clearForRecheck(request.id),
-      notify: { departments: stageTeam(request, "feasibility"), message: `${reference(request)}${who(request)}: please check feasibility again` },
+      notify: { departments: stageTeam(request, "feasibility"), message: `${reference(request)}${who(request)}: please check feasibility again - ${text(body.note, 300)}` },
     }),
   },
 
@@ -453,7 +439,7 @@ const canDo = (request, user, action) =>
 
 // Actions this user can do on this request now (for the buttons)
 const availableActions = (request, user) =>
-  Object.keys(ACTIONS).filter((a) => canDo(request, user, a) && !(a === "take" && request.owner_id === user.id));
+  Object.keys(ACTIONS).filter((a) => canDo(request, user, a));
 
 // Whether the request waits for this user: in their team's stage and theirs or unassigned
 const isMyTurn = (request, user) => {
@@ -468,6 +454,24 @@ const recordEvent = (q, { requestId, action, fromStage, toStage, userId, note, d
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [requestId, action, fromStage, toStage, userId, note || null, data ? JSON.stringify(data) : null],
   );
+
+// Who is handling an enquiry is recorded by itself: the first person of the stage's team
+// (or Administration) who works on it - corrects or reads a test, prepares the quote -
+// has it from then on, and a new enquiry moves to the feasibility check. "Assign" gives
+// it to someone else.
+const startedBy = async (requestId, userId) => {
+  const user = await loadUser(userId);
+  const [request] = await query("SELECT * FROM feasibility_requests WHERE id = ?", [requestId]);
+  if (!request || request.owner_id || STAGES[request.stage]?.closed) return false;
+  if (user.department !== ADMIN && !stageTeam(request).includes(user.department)) return false;
+  const to = request.stage === "new" ? "feasibility" : request.stage;
+  const set = { owner_id: user.id, stage: to, ...(to !== request.stage ? { stage_changed_at: new Date() } : {}) };
+  const res = await query("UPDATE feasibility_requests SET ? WHERE id = ? AND stage = ? AND owner_id IS NULL", [set, requestId, request.stage]);
+  if (!res.affectedRows) return false; // someone else was first
+  await recordEvent(query, { requestId, action: "handling", fromStage: request.stage, toStage: to, userId: user.id });
+  if (to !== request.stage) require("./readQueue").readSoon(requestId);
+  return true;
+};
 
 // Run one action for a user. body holds the action's fields.
 const applyAction = async (requestId, action, userId, body = {}) => {
@@ -514,15 +518,8 @@ const applyAction = async (requestId, action, userId, body = {}) => {
   }
   if (out.notify) await notify({ ...out.notify, sender: user.name, requestId }).catch((e) => console.error("enquiry notify:", e.message));
   if (toQuote) prepareDraft(requestId, { ...request, stage: to }, null, { lead, sender: user.name });
-  // Taken for the feasibility check: the AI reads the tests' types and values for the testers to check
-  if (request.stage === "new" && to === "feasibility") {
-    const { readValues, aiAllowedFor } = require("./testLines");
-    if (aiAllowedFor(request)) {
-      readValues(requestId)
-        .then(() => refreshDepartments(requestId))
-        .catch((err) => console.error("[tests] read failed:", err.message));
-    }
-  }
+  // Tests not read when the enquiry arrived (older enquiries) are read now
+  if (request.stage === "new" && to === "feasibility") require("./readQueue").readSoon(requestId);
   return { stage: to };
 };
 
@@ -572,6 +569,9 @@ const onCreated = async (requestId, { by = "system" } = {}) => {
     note: by === "portal" ? "Submitted through the customer portal" : "Read from the RFQ mailbox",
   });
 
+  // The AI reads the tests' types and values in the background, for the testers to check
+  if (tests.length) require("./readQueue").readSoon(requestId);
+
   const names = tests.map((t) => t.test_name).filter(Boolean);
   const testsText = names.length
     ? `${names.length} test(s): ${names.slice(0, 4).join(", ")}${names.length > 4 ? ", …" : ""}`
@@ -619,6 +619,7 @@ module.exports = {
   LOST_REASONS,
   CLOSE_REASONS,
   applyAction,
+  startedBy,
   availableActions,
   isMyTurn,
   stageTeam,

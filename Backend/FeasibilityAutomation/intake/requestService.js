@@ -449,7 +449,10 @@ const handleEmail = async (conn, row, { dryRun = false, virtual = [] } = {}) => 
 const afterEmail = async (row, { plan, requestId, changes }) => {
   if (!requestId) return;
   if (plan.action === "create") return workflow.onCreated(requestId);
-  if (changes?.some((c) => /new test/.test(c))) await workflow.refreshDepartments(requestId);
+  if (changes?.some((c) => /new test/.test(c))) {
+    await workflow.refreshDepartments(requestId);
+    require("../enquiry/readQueue").readSoon(requestId);
+  }
   if (isInternal(row.from_address) || !["followup", "linked", "duplicate"].includes(plan.action)) return;
 
   const [req] = await db.promise().query("SELECT * FROM feasibility_requests WHERE id = ?", [requestId]).then(([r]) => r);

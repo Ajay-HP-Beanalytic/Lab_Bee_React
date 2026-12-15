@@ -129,7 +129,7 @@ function QuoteSteps({ data, onOpen }) {
   return (
     <Grid container spacing={1}>
       {steps.map((s) => (
-        <Grid item xs={6} sm={4} md={2} key={s.key}>
+        <Grid item xs={6} sm={4} md={12 / QUOTE_STEPS.length} key={s.key}>
           <MuiTooltip title={`${s.hint}. Click to open these enquiries.`}>
             <Paper
               variant="outlined"
@@ -241,7 +241,7 @@ export default function EnquiryDashboard() {
         ["Median hours: received → quote sent", k.median_hours_to_quote],
         ["Median days: quote → decision", k.median_days_to_decision],
         ["Follow-ups overdue (now)", data.now.followups_overdue],
-        ["Not taken for feasibility (now)", data.now.unassigned_feasibility],
+        ["Feasibility check not started (now)", data.now.unassigned_feasibility],
         ["Team unclear (now)", data.now.team_unclear],
         ["Not possible: items (future scope)", fs.items],
         ["Not possible: enquiries", fs.enquiries],
@@ -388,9 +388,9 @@ export default function EnquiryDashboard() {
             </Grid>
             <Grid item xs={6} sm={4} md={3} lg={2}>
               <Tile
-                label="Not taken / team unclear (now)"
+                label="Not started / team unclear (now)"
                 value={`${data.now.unassigned_feasibility} / ${data.now.team_unclear}`}
-                hint="Enquiries nobody has taken for the feasibility check, and those whose team (TS1 / TS2) must be chosen"
+                hint="Enquiries nobody has started on for the feasibility check, and those whose team (TS1 / TS2) must be chosen"
                 onClick={() => openInbox("feasibility")}
               />
             </Grid>

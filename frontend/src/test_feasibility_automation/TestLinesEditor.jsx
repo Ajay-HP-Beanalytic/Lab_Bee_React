@@ -34,6 +34,11 @@ import CallSplitIcon from "@mui/icons-material/CallSplit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
+import CancelIcon from "@mui/icons-material/Cancel";
+import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import ExpandLessIcon from "@mui/icons-material/ExpandLess";
 import AddIcon from "@mui/icons-material/Add";
 import { serverBaseAddress } from "../Pages/APIPage";
 import { rupees, formatDateTime } from "./rfqInboxHelpers";
@@ -68,12 +73,64 @@ function NablChip({ nabl }) {
   );
 }
 
+// Can we do it: what Lab Bee's rules found (Backend enquiry/feasibilityPlan.js). A person decides.
+const VERDICT = {
+  can: { color: "success", label: "Can do" },
+  check: { color: "warning", label: "Check" },
+  cannot: { color: "error", label: "Not as asked" },
+};
+function VerdictChip({ feasibility: f }) {
+  const look = VERDICT[f?.verdict];
+  if (!look) return null; // no chamber is linked to this test type
+  const partly = f.verdict === "can" && f.checks.some((c) => c.state === "unknown");
+  return (
+    <Chip
+      size="small"
+      color={partly ? "default" : look.color}
+      variant={partly ? "outlined" : "filled"}
+      label={f.verdict === "cannot" ? look.label : `${partly ? "Possible, details missing" : look.label}: ${f.headline}`}
+    />
+  );
+}
+
+const CHECK_LOOK = {
+  ok: { icon: CheckCircleIcon, color: "success.main", word: "OK" },
+  check: { icon: WarningAmberIcon, color: "warning.main", word: "Check" },
+  no: { icon: CancelIcon, color: "error.main", word: "Not possible" },
+  unknown: { icon: HelpOutlineIcon, color: "text.secondary", word: "Not known" },
+  note: { icon: InfoOutlinedIcon, color: "text.secondary", word: "Note" },
+};
+
+// Every comparison with its numbers, so the tester can verify it
+function WhatWasChecked({ checks }) {
+  if (!checks.length) return null;
+  return (
+    <Table size="small" sx={{ "mt": 0.5, "& td": { py: 0.5, verticalAlign: "top" }, "& tr:last-child td": { borderBottom: "none" } }}>
+      <TableBody>
+        {checks.map((c) => {
+          const { icon: Icon, color, word } = CHECK_LOOK[c.state] || CHECK_LOOK.note;
+          return (
+            <TableRow key={c.label}>
+              <TableCell sx={{ width: 32, px: 0.5 }}>
+                <Icon fontSize="small" sx={{ color }} titleAccess={word} />
+              </TableCell>
+              <TableCell sx={{ width: { xs: 110, sm: 190 }, pl: 0.5 }}>{c.label}</TableCell>
+              <TableCell sx={{ overflowWrap: "anywhere" }}>{c.text}</TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+}
+
 const fmtMin = (m) => (m == null ? "–" : m >= 120 ? `${Math.round((m / 60) * 100) / 100} h (${Math.round(m)} min)` : `${Math.round(m * 100) / 100} min`);
 
 const sourceChip = (l) => {
   if (l.values_source === "person")
     return <Chip size="small" color="success" variant="outlined" icon={<CheckCircleIcon />} label={`Checked${l.values_by_name ? ` by ${l.values_by_name}` : ""}`} />;
   if (l.values_source === "ai") return <Chip size="small" variant="outlined" icon={<SmartToyIcon />} label="Read by AI - check" />;
+  if (l.written?.length) return <Chip size="small" variant="outlined" label="Read by rules - check" />;
   return <Chip size="small" variant="outlined" label="Not read yet" />;
 };
 
@@ -187,9 +244,9 @@ function SplitDialog({ line, onClose, onSplit }) {
 }
 
 /**
- * Tests & hours of an enquiry: each test's type, the customer's values, the hours
- * (with the working) and the price. Testers check and correct them before the
- * draft quote; changes are kept and the draft follows them.
+ * The tests of an enquiry: can we do it and in which chamber, each test's type, the
+ * customer's values, the hours (with the working) and the price. Testers check and
+ * correct them before the draft quote; changes are kept and the draft follows them.
  */
 export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
   const [data, setData] = useState(null);
@@ -199,6 +256,7 @@ export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
   const [form, setForm] = useState(null);
   const [preview, setPreview] = useState(null);
   const [splitting, setSplitting] = useState(null);
+  const [opened, setOpened] = useState({}); // test_id -> "What was checked" is open
   const previewTimer = useRef(null);
 
   const load = async () => {
@@ -217,18 +275,18 @@ export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestId]);
 
-  // Tests still being read by the AI (after "Take it"): look again shortly
+  // New tests are read by the AI by themselves: look again shortly while that is going on
   const unread = data?.lines.filter((l) => !l.values_source).length || 0;
   const [checks, setChecks] = useState(0);
   useEffect(() => {
-    if (!unread || checks >= 6 || busy) return;
+    if (!data?.reading || checks >= 60 || busy || editing) return;
     const t = setTimeout(() => {
       setChecks((n) => n + 1);
       load();
     }, 10000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data]);
+  }, [data, busy, editing]);
 
   const typeById = useMemo(() => new Map((data?.types || []).map((t) => [t.id, t])), [data]);
 
@@ -304,6 +362,9 @@ export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
     setSplitting(null);
     await run("split", () => axios.post(`${serverBaseAddress}/api/enquiries/${requestId}/test-lines/${line.test_id}/split`, { names }));
   };
+  // A value Lab Bee suggests (confirmed: the customer gave it after all, so it is not "assumed" any more)
+  const accept = (l, key, confirmed = false) => run("accept", () => axios.post(`${serverBaseAddress}/api/enquiries/${requestId}/test-lines/${l.test_id}/accept`, { key, confirmed }));
+  const leaveOut = (l) => run("save", () => axios.put(`${serverBaseAddress}/api/enquiries/${requestId}/test-lines/${l.test_id}`, { excluded: true }));
   const remove = (l) => run("remove", () => axios.delete(`${serverBaseAddress}/api/enquiries/${requestId}/test-lines/${l.test_id}`));
 
   if (!data) return error ? <Alert severity="error">{error}</Alert> : <CircularProgress size={24} />;
@@ -311,31 +372,32 @@ export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
   const quoted = data.lines.filter((l) => !l.excluded);
   const total = quoted.reduce((s, l) => s + (Number(l.amount) || 0), 0);
   const open = quoted.filter((l) => l.problems.length).length;
+  const more = quoted.reduce((s, l) => s + (Number(l.estimate?.amount) || 0), 0);
 
   return (
     <Box>
-      <Alert severity="info" sx={{ mb: 1.5 }}>
-        Hours are worked out only from the customer's values; nothing is taken from a standard or assumed. A missing value is listed to ask the
-        customer. Check each test (the AI's reading is a first draft) and correct it here: your changes are kept, used in the draft quote, and never
-        overwritten by the AI.
-      </Alert>
+      <Typography variant="body2" color="text.secondary" mb={1.5}>
+        Hours, price and whether we can do a test are worked out by rules from the values in the customer's email and our chamber, price and scope lists. A
+        missing value is listed to ask the customer, or suggested for you to accept. What you change is never overwritten by the AI.
+      </Typography>
 
       <Box display="flex" gap={1} alignItems="center" flexWrap="wrap" mb={1.5}>
         {!readOnly && (
-          <Button variant="outlined" startIcon={<SmartToyIcon />} onClick={readAi} disabled={!!busy}>
-            {unread ? `Read ${unread} new test(s) with AI` : "Read again with AI (not your changes)"}
+          <Button variant="outlined" startIcon={<SmartToyIcon />} onClick={readAi} disabled={!!busy || data.reading}>
+            {unread ? `Read ${unread} test(s) with AI` : "Read again with AI (not your changes)"}
           </Button>
         )}
         {busy && <CircularProgress size={20} />}
         <Typography variant="body2" sx={{ ml: "auto" }}>
           {quoted.length} test(s) to quote · <b>{rupees(total)}</b>
+          {more ? ` + about ${rupees(more)} when the suggestions are accepted` : ""}
           {open ? ` · ${open} to check` : ""}
         </Typography>
       </Box>
-      {unread > 0 && !busy && checks < 6 && (
-        <Typography variant="caption" color="text.secondary" display="block" mb={1}>
-          The AI reads new tests when the enquiry is taken; this list updates by itself.
-        </Typography>
+      {data.reading && (
+        <Alert severity="info" icon={<CircularProgress size={18} />} sx={{ mb: 1.5 }}>
+          The AI is reading the tests. This list updates by itself.
+        </Alert>
       )}
       {error && (
         <Alert severity="error" sx={{ mb: 1.5 }} onClose={() => setError("")}>
@@ -353,7 +415,9 @@ export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
         const l = isEditing && preview ? { ...saved, ...preview } : saved;
         const type = typeById.get(isEditing ? form.test_type_id : l.test_type_id);
         const method = l.working?.method || type?.method;
-        const fields = (data.params[method] || []).filter((p) => p.key !== "start_from");
+        const f = l.feasibility;
+        const showChecks = opened[l.test_id] ?? isEditing;
+        const fields = (data.params[method] || []).filter((p) => p.key !== "start_from" && (!p.only || p.only.includes(type?.code)));
         return (
           <Paper
             key={saved.test_id}
@@ -379,6 +443,7 @@ export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
                   <Chip size="small" color={l.test_type_code ? "primary" : "warning"} label={l.test_type_code ? `${l.test_type_code} · ${l.test_type_name}` : "Type?"} />
                   {l.type_by === "name" && <Chip size="small" variant="outlined" label="Type matched by name - check" />}
                   {sourceChip(l)}
+                  <VerdictChip feasibility={f} />
                   <NablChip nabl={l.nabl} />
                   {l.standard && <StandardRefButton variant="chip" reference={l.standard} />}
                   {l.not_feasible && (
@@ -389,10 +454,17 @@ export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
                 </Box>
               </Box>
               <Box textAlign="right" minWidth={170}>
-                <Typography variant="body2">
-                  {l.qty != null ? `${l.qty} ${l.unit}${l.qty === 1 ? "" : "s"}` : "–"} × {l.rate != null ? rupees(l.rate) : "–"}
+                <Typography variant="body2" color={l.estimate ? "text.secondary" : "text.primary"}>
+                  {l.estimate ? `about ${l.estimate.hours} Hour${l.estimate.hours === 1 ? "" : "s"}` : l.qty != null ? `${l.qty} ${l.unit}${l.qty === 1 ? "" : "s"}` : "–"} ×{" "}
+                  {l.rate != null ? rupees(l.rate) : "–"}
                 </Typography>
-                <Typography variant="subtitle2">{l.amount != null ? rupees(l.amount) : "Not priced"}</Typography>
+                {l.estimate ? (
+                  <Typography variant="body2" color="text.secondary">
+                    about {rupees(l.estimate.amount)}, not accepted yet
+                  </Typography>
+                ) : (
+                  <Typography variant="subtitle2">{l.amount != null ? rupees(l.amount) : "Not priced"}</Typography>
+                )}
                 {!readOnly && !isEditing && (
                   <Box>
                     <Tooltip title="Check / correct">
@@ -416,6 +488,73 @@ export default function TestLinesEditor({ requestId, readOnly, onChanged }) {
                 )}
               </Box>
             </Box>
+
+            {l.repeat_of && !isEditing && !readOnly && (
+              <Button size="small" variant="outlined" color="warning" sx={{ mt: 1, mr: 1, textTransform: "none" }} disabled={!!busy || !!editing} onClick={() => leaveOut(l)}>
+                Same test: leave this one out
+              </Button>
+            )}
+
+            {/* Values the customer did not give: accepted ones are stated on the quote */}
+            {!isEditing && !l.excluded && (f?.suggestions.length > 0 || l.accepted?.length > 0) && (
+              <Box display="flex" gap={1} mt={1} flexWrap="wrap" alignItems="center">
+                {!readOnly &&
+                  f.suggestions.map((x) => (
+                    <Tooltip key={x.key} title={x.key === "hours" ? `Use ${x.why} as the chamber hours.` : `Suggested: ${x.why}. If you accept it, the quote says that it is assumed.`}>
+                      <span>
+                        <Button size="small" variant="outlined" startIcon={<AddIcon />} disabled={!!busy || !!editing} onClick={() => accept(l, x.key)} sx={{ textTransform: "none" }}>
+                          Accept: {x.text} ({x.why})
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  ))}
+                {(l.accepted || []).map((x) => (
+                  <Tooltip key={x.key} title={`Accepted by the testing team${x.why ? ` (${x.why})` : ""}; stated on the quote. Click the x if the customer confirmed it.`}>
+                    <Chip size="small" color="info" variant="outlined" label={`Assumed: ${x.text}`} onDelete={readOnly || busy || editing ? undefined : () => accept(l, x.key, true)} />
+                  </Tooltip>
+                ))}
+              </Box>
+            )}
+
+            {(f?.verdict || l.working?.steps?.length > 0) && !l.excluded && !isEditing && (
+              <Box mt={0.5}>
+                {l.working?.steps?.length > 0 && l.hours_override == null && (
+                  <Typography variant="body2" color="text.secondary">
+                    {l.working.steps.length > 1 && l.working.cycles > 1
+                      ? `One cycle ${fmtMin(l.working.cycleMinutes)} × ${l.working.cycles} cycles`
+                      : l.working.steps.map((s) => `${s.label}${l.working.steps.length > 1 ? `: ${fmtMin(s.minutes)}` : ""}`).join(" + ")}{" "}
+                    = {fmtMin(l.working.minutes)}, {l.working.billedHours} h on the quote
+                    {l.working.notes?.length ? ` (${l.working.notes.join("; ")})` : ""}
+                  </Typography>
+                )}
+                {l.hours_override != null && (
+                  <Typography variant="body2" color="text.secondary">
+                    {l.hours_override} h entered: {l.hours_reason}
+                  </Typography>
+                )}
+              </Box>
+            )}
+
+            {f?.verdict && !l.excluded && (
+              <Box mt={0.5}>
+                <Button
+                  size="small"
+                  color="inherit"
+                  endIcon={showChecks ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+                  aria-expanded={showChecks}
+                  onClick={() => setOpened({ ...opened, [l.test_id]: !showChecks })}
+                  sx={{ textTransform: "none", px: 0.5 }}
+                >
+                  What was checked
+                </Button>
+                {showChecks && <WhatWasChecked checks={f.checks} />}
+                {showChecks && l.values_note && l.values_source === "ai" && (
+                  <Typography variant="caption" color="text.secondary" display="block" mt={0.5}>
+                    AI remark (can be wrong): {l.values_note}
+                  </Typography>
+                )}
+              </Box>
+            )}
 
             {!isEditing && l.problems.length > 0 && !l.excluded && (
               <Box mt={0.5}>

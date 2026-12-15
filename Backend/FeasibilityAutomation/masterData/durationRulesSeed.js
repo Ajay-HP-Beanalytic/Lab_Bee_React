@@ -20,8 +20,8 @@ const DURATION_RULES = [
   { code: "CATH", method: "fixed", params: { buffer_hours: 1 } },
   { code: "COMB", method: "fixed", params: { buffer_hours: 1 } },
   { code: "VIB", method: "per_axis", params: { axes: 3, buffer_hours: 1, min_hours: 1 } },
-  { code: "SHOCK", method: "per_axis", params: { axes: 3, buffer_hours: 1, min_hours: 1 } },
-  { code: "BUMP", method: "per_axis", params: { axes: 3, buffer_hours: 1, min_hours: 1 } },
+  { code: "SHOCK", method: "per_axis", params: { axes: 3, buffer_hours: 1, min_hours: 1, pulses_per_min: 60 }, notes: "We run 60-80 shocks per minute; the slowest is used" },
+  { code: "BUMP", method: "per_axis", params: { axes: 3, buffer_hours: 1, min_hours: 1, pulses_per_min: 60 }, notes: "We run 60-80 bumps per minute; the slowest is used" },
   { code: "SALT", method: "fixed", params: { buffer_hours: 1 } },
   { code: "DUST", method: "fixed", params: { buffer_hours: 1 }, notes: "IEC 60529: 2 h at 40-60 volumes/h, otherwise 8 h" },
 

@@ -6,9 +6,12 @@
 //  cycling  - per cycle: start → first extreme, dwell, → other extreme, dwell, → start
 //             (every cycle returns to ambient) × cycles
 //  shock    - per cycle: (transition + time to reach) + dwell, twice × cycles
-//  per_axis - vibration, shock, bump: axes × minutes per axis × units
+//  per_axis - vibration, shock, bump: axes × minutes per axis × units; shock and bump
+//             given as a count: number of shocks / bumps ÷ shocks per minute × units
 //  fixed    - salt fog, steps, combined: given duration × runs
 //  per_test - charged per test, no hours
+//A load too big for one go is tested in batches, one after another: every batch takes the
+//whole test, so the hours are multiplied (units / runs for the per axis and fixed tests).
 //Then + buffer hours (maintenance / setup) only when asked for (addBuffer),
 //rounded up to whole hours for the quote, at least the minimum. Missing values are listed, never guessed; values that came from
 //the master data instead of the customer are listed as defaults.
@@ -22,7 +25,9 @@ const METHODS = {
   per_test: "Charged per test (no hours)",
 };
 
-// Parameters per method: key, label, unit, required
+// Parameters per method: key, label, unit, required, only for these test types
+const PULSE_TYPES = ["SHOCK", "BUMP"];
+const BATCHES = ["batches", "Batches tested one after another", ""];
 const PARAMS = {
   steady: [
     ["start_temp", "Start temperature", "°C"],
@@ -31,6 +36,7 @@ const PARAMS = {
     ["duration_min", "Duration at target", "min", true],
     ["extra_min", "Extra time (e.g. pressure change)", "min"],
     ["cycles", "Number of cycles", ""],
+    BATCHES,
   ],
   cycling: [
     ["start_temp", "Start temperature", "°C"],
@@ -44,6 +50,7 @@ const PARAMS = {
     ["dwell_low_min", "Dwell at low (if different)", "min"],
     ["cycles", "Number of cycles", "", true],
     ["start_from", "Start from (high / low)", ""],
+    BATCHES,
   ],
   shock: [
     ["high_temp", "High temperature", "°C"],
@@ -53,11 +60,15 @@ const PARAMS = {
     ["attain_low_min", "Time to reach low", "min"],
     ["dwell_min", "Dwell at each extreme", "min", true],
     ["cycles", "Number of cycles", "", true],
+    BATCHES,
   ],
   per_axis: [
     ["axes", "Number of axes", "", true],
     ["minutes_per_axis", "Duration per axis", "min", true],
     ["units", "Units / batches tested one after another", ""],
+    ["pulses", "Number of shocks / bumps in total", "", false, PULSE_TYPES],
+    ["pulses_per_axis", "Shocks / bumps per axis or direction", "", false, PULSE_TYPES],
+    ["pulses_per_min", "Shocks / bumps per minute", "per min", false, PULSE_TYPES],
   ],
   fixed: [
     ["duration_min", "Duration", "min", true],
@@ -65,6 +76,7 @@ const PARAMS = {
   ],
   per_test: [],
 };
+const METHOD_HAS_BATCHES = new Set(Object.keys(PARAMS).filter((m) => PARAMS[m].includes(BATCHES)));
 const COMMON = [
   ["buffer_hours", "Buffer when added (maintenance / setup)", "h"],
   ["min_hours", "Minimum", "h"],
@@ -74,15 +86,19 @@ const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinit
 const r2 = (n) => Math.round(n * 100) / 100;
 const fmtMin = (m) => (m >= 120 ? `${r2(m / 60)} h` : `${r2(m)} min`);
 
-// "20@10; 100@5" (kg@°C/min) → fastest ramp the chamber allows for this load
-const chamberRampFor = (chamber, loadKg) => {
-  if (!chamber) return null;
-  const limits = String(chamber.load_limits || "")
+// "20@10; 100@5" (kg@°C/min) → [{kg: 20, rate: 10}, {kg: 100, rate: 5}]
+const loadLimitsOf = (chamber) =>
+  String(chamber.load_limits || "")
     .split(";")
     .map((p) => p.trim().match(/^([\d.]+)\s*@\s*([\d.]+)$/))
     .filter(Boolean)
     .map((m) => ({ kg: Number(m[1]), rate: Number(m[2]) }))
     .sort((a, b) => a.kg - b.kg);
+
+// Fastest ramp the chamber allows for this load
+const chamberRampFor = (chamber, loadKg) => {
+  if (!chamber) return null;
+  const limits = loadLimitsOf(chamber);
   const load = num(loadKg);
   if (limits.length && load != null) {
     const fit = limits.find((l) => load <= l.kg);
@@ -97,12 +113,13 @@ const chamberRampFor = (chamber, loadKg) => {
  *                   [{source: "test type default", values}, {source: "IEC 60068-2-14", values}, {source: "customer", values}]
  * @param chamber    optional ts1_chamber_spec row (temp_ramp_rate, load_limits, chamber_name) to cap the ramp
  * @param loadKg     optional EUT load, for the chamber's load limits
+ * @param typeCode   test type code; shock and bump can be given as a number of shocks
  * @param addBuffer  add the buffer hours (maintenance / setup); off unless a person ticks it
  * @returns {{method, cycleMinutes, cycles, minutes, hours, billedHours, bufferAdded, steps:{label, minutes}[], missing:string[], defaults:string[], notes:string[]}}
  *   cycleMinutes: one cycle (or the whole test when it has no cycles); minutes / hours: total
  */
-function calculateDuration({ method, layers = [], chamber = null, loadKg = null, addBuffer = false }) {
-  const out = { method, cycleMinutes: null, cycles: null, minutes: null, hours: null, billedHours: null, bufferAdded: false, steps: [], missing: [], defaults: [], notes: [] };
+function calculateDuration({ method, layers = [], chamber = null, loadKg = null, addBuffer = false, typeCode = null }) {
+  const out = { method, cycleMinutes: null, cycles: null, minutes: null, hours: null, billedHours: null, bufferAdded: false, steps: [], missing: [], missingKeys: [], defaults: [], notes: [] };
   if (!METHODS[method]) {
     out.missing.push("how the hours are worked out (no duration rule for this test type)");
     return out;
@@ -136,6 +153,19 @@ function calculateDuration({ method, layers = [], chamber = null, loadKg = null,
   if (method === "cycling" && num(p.ramp_up_rate) && num(p.ramp_down_rate)) {
     out.missing = out.missing.filter((m) => m !== "Ramp rate");
   }
+  // Shock / bump given as a count instead of a time per axis
+  let pulses = null;
+  if (method === "per_axis" && PULSE_TYPES.includes(typeCode) && num(p.minutes_per_axis) == null) {
+    pulses = num(p.pulses) ?? (num(p.pulses_per_axis) && num(p.axes) ? num(p.pulses_per_axis) * num(p.axes) : null);
+    if (pulses) {
+      out.missing = out.missing.filter((m) => m !== "Number of axes" && m !== "Duration per axis");
+      if (!num(p.pulses_per_min)) out.missing.push("Shocks / bumps per minute (or set the lab's usual rate in Test Durations)");
+    } else {
+      out.missing = out.missing.map((m) => (m === "Duration per axis" ? "Number of shocks / bumps (or the duration per axis)" : m));
+    }
+  }
+  // For the suggestions: which parameters are missing
+  out.missingKeys = defs.filter(([, label]) => out.missing.includes(label)).map(([key]) => key);
   if (out.missing.length) return out;
 
   const step = (label, minutes) => out.steps.push({ label, minutes: r2(minutes) });
@@ -150,6 +180,15 @@ function calculateDuration({ method, layers = [], chamber = null, loadKg = null,
     }
     return rate;
   };
+
+  // Shocks / bumps asked for faster than the lab runs them take the lab's time
+  if (pulses) {
+    const lab = layers.filter((l) => l?.source !== "customer").reduce((v, l) => num(l?.values?.pulses_per_min) ?? v, null);
+    if (lab && num(p.pulses_per_min) > lab) {
+      if (from.pulses_per_min === "customer") out.notes.push(`${num(p.pulses_per_min)} per minute asked for; we run ${lab} per minute`);
+      p.pulses_per_min = lab;
+    }
+  }
 
   let minutes = 0;
   if (method === "steady") {
@@ -199,12 +238,24 @@ function calculateDuration({ method, layers = [], chamber = null, loadKg = null,
     minutes = cycle * cycles;
   } else if (method === "per_axis") {
     const units = num(p.units) || 1;
-    minutes = num(p.axes) * num(p.minutes_per_axis) * units;
-    step(`${num(p.axes)} axes × ${num(p.minutes_per_axis)} min${units > 1 ? ` × ${units} units` : ""}`, minutes);
+    const times = units > 1 ? ` × ${units} units` : "";
+    if (pulses) {
+      minutes = (pulses / num(p.pulses_per_min)) * units;
+      step(`${pulses} shocks / bumps at ${num(p.pulses_per_min)} per minute${times}`, minutes);
+    } else {
+      minutes = num(p.axes) * num(p.minutes_per_axis) * units;
+      step(`${num(p.axes)} axes × ${num(p.minutes_per_axis)} min${times}`, minutes);
+    }
   } else if (method === "fixed") {
     const runs = num(p.runs) || 1;
     minutes = num(p.duration_min) * runs;
     step(`${fmtMin(num(p.duration_min))}${runs > 1 ? ` × ${runs} runs` : ""}`, minutes);
+  }
+
+  const batches = METHOD_HAS_BATCHES.has(method) ? Math.max(1, Math.ceil(num(p.batches) || 1)) : 1;
+  if (batches > 1) {
+    step(`× ${batches} batches, one after another`, minutes * (batches - 1));
+    minutes *= batches;
   }
 
   if (out.cycleMinutes == null) {
@@ -224,4 +275,4 @@ function calculateDuration({ method, layers = [], chamber = null, loadKg = null,
   return out;
 }
 
-module.exports = { METHODS, PARAMS, COMMON, calculateDuration, chamberRampFor };
+module.exports = { METHODS, PARAMS, COMMON, PULSE_TYPES, calculateDuration, chamberRampFor, loadLimitsOf };

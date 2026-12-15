@@ -62,6 +62,7 @@ export default function RfqInbox() {
     const tab = searchParams.get("view");
     if (id) setOpenId(id);
     if (VIEWS.some((v) => v.key === tab)) setView(tab);
+    else if (tab === "reply") setView("feasibility"); // older links: one step since 15 Dec 2026
     if (id || tab) setSearchParams({}, { replace: true });
   }, [searchParams, setSearchParams]);
 
@@ -254,7 +255,7 @@ export default function RfqInbox() {
           "–"
         ) : (
           <Typography variant="caption" color="text.secondary">
-            Not taken yet
+            Not started yet
           </Typography>
         ),
     },

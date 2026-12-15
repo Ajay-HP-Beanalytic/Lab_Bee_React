@@ -3,12 +3,17 @@
 // the price. Shown and edited in the enquiry ("Tests & hours"), and used for the
 // draft quote (draftQuote.js).
 //
-//  - The AI reads the test type and the customer's values from the request
-//    (when the enquiry is taken, or on request). A request that is really
+//  - Clearly written values ("10 min/axis", "-40 to +70 °C, 10 cycles") are read by rules
+//    (writtenValues.js); they win over the AI's and work without it.
+//  - The AI reads the test type and the customer's other values from the request
+//    (when the enquiry arrives, see readQueue.js, or on request). A request that is really
 //    several tests ("IP67" = IP6X dust + IPX7 immersion) is split into lines.
 //  - Hours come from Test Durations with the customer's values only: test
 //    conditions are never assumed (missing ones are listed to ask the customer),
 //    only the lab's own buffer / minimum come from the master data.
+//  - Can we do it, in which chamber and in how many batches: rules, no AI
+//    (chamberFit.js, feasibilityPlan.js). A value the customer did not give can be
+//    suggested; it counts only after a tester accepts it, and the quote says so.
 //  - Testers can correct the type and values, enter the hours themselves (with
 //    a reason), split lines or leave a test out of the quote. Their values are
 //    never overwritten by the AI.
@@ -16,12 +21,16 @@
 const { db } = require("../../db");
 const { forFeature } = require("../intake/claudeClient");
 const { isLocalAi, isOffline } = require("../intake/localAi");
-const { keepWrittenValues } = require("./valuesCheck");
+const { keepWrittenValues, pulseRateIn, sensible } = require("./valuesCheck");
+const { writtenValues, bookedTime, ipParts } = require("./writtenValues");
 const { createMatcher } = require("../masterData/testNameMatcher");
 const { calculatePrice } = require("../masterData/priceCalculator");
 const { PARAMS, METHODS } = require("../masterData/durationCalculator");
 const { durationFor, cleanParams } = require("../TestDurationsAPI");
 const { loadNablContext, nablOf } = require("./nablCheck");
+const { unitsOf, fitOf } = require("./chamberFit");
+const { feasibilityOf } = require("./feasibilityPlan");
+const { squash } = require("../standards/standardsLibrary");
 
 const query = (sql, params) => db.promise().query(sql, params).then(([rows]) => rows);
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -36,6 +45,7 @@ const departmentOf = (t) => DEPARTMENTS[String(t.test_category || "").toLowerCas
 const PARAM_KEYS = [...new Map(Object.values(PARAMS).flat().map((p) => [p[0], p])).values()];
 
 const labelOf = (key) => PARAM_KEYS.find(([k]) => k === key)?.[1] || key;
+const PULSE_TYPES = ["SHOCK", "BUMP"];
 
 const SYSTEM_PROMPT = `You prepare test lines for a quotation of BE Analytic Solutions, an environmental (TS1) and EMI/EMC (TS2) test laboratory.
 For each requested test you get its name, standard, conditions and unit under test. Return its parts:
@@ -49,6 +59,7 @@ For each requested test you get its name, standard, conditions and unit under te
   temperature cycling: high_temp, low_temp, ramp_rate (or ramp_up_rate / ramp_down_rate), dwell_min (or dwell_high_min / dwell_low_min), cycles.
   thermal shock: high_temp, low_temp, transition_sec, dwell_min, cycles.
   vibration, mechanical shock, bump: axes (number of axes; "all six directions" = 6, "X, Y and Z" = 3), minutes_per_axis.
+  mechanical shock and bump given as a number: pulses (shocks or bumps in total), or pulses_per_axis and axes when only the number per axis or face is given.
   fixed-duration tests (salt fog, dust, immersion, steps): duration_min (whole test), runs.
 - start_from: for temperature cycling, "high" or "low" if the request says which extreme comes first, otherwise "not_stated".
 - note: one short line on anything unclear, or a value the customer still has to give (empty if nothing).`;
@@ -57,7 +68,8 @@ For each requested test you get its name, standard, conditions and unit under te
 // (Claude's structured outputs do not take these limits)
 function outputSchema(codes, local = false) {
   const limit = (n) => (local ? { maxItems: n } : {});
-  const numberKeys = PARAM_KEYS.map(([k]) => k).filter((k) => k !== "start_from");
+  // not for the AI: the rate is read by pulseRateIn, the batches are worked out by feasibilityPlan
+  const numberKeys = PARAM_KEYS.map(([k]) => k).filter((k) => !["start_from", "pulses_per_min", "batches"].includes(k));
   const part = {
     type: "object",
     properties: {
@@ -110,12 +122,25 @@ const isPart = (t) => !!(t.split_from || t.requested_as);
 
 const aiAllowedFor = (request) => !request.is_confidential || request.confidential_handling === "ai";
 
+// The customer's own wording of a test
+const writtenText = (t) => [t.test_name, t.requested_as, t.procedure_or_category, t.special_requirements].filter(Boolean).join(" ");
+
+// An enquiry is read once at a time: a second call waits for the one that is running
+const reading = new Map();
+const readValues = (requestId, options = {}) => {
+  if (!reading.has(requestId)) reading.set(requestId, readNow(requestId, options).finally(() => reading.delete(requestId)));
+  return reading.get(requestId);
+};
+const isReading = (requestId) => reading.has(requestId);
+
+const byName = (tests, id) => tests.find((t) => t.id === id).test_name;
+
 /**
  * AI: test type and the customer's values of the tests not read yet (force: also
  * those read before, but never those a person checked). Splits combined requests.
  * @returns {{read: number, split: number, model?: string}}
  */
-async function readValues(requestId, { by = null, force = false } = {}) {
+async function readNow(requestId, { by = null, force = false } = {}) {
   const [request] = await query("SELECT * FROM feasibility_requests WHERE id = ?", [requestId]);
   if (!request) throw fail(404, "Enquiry not found");
   if (!aiAllowedFor(request)) throw fail(409, "Confidential enquiry: not sent to the AI. Enter the values yourself.");
@@ -164,9 +189,15 @@ async function readValues(requestId, { by = null, force = false } = {}) {
   };
 
   // Claude reads all tests at once; the local model skips some, so it gets one at a time
-  let usedModel = model;
+  let usedModel = null; // stays empty when the rules were enough
   const answers = [];
-  for (const batch of local ? tests.map((t) => [t]) : [tests]) {
+  // An IP code says by itself which tests it is: no AI needed
+  const byRule = new Map(tests.map((t) => [t.id, ipParts(t.test_name) || (isPart(t) ? null : ipParts(writtenText(t)))]).filter(([, parts]) => parts?.every((p) => typeByCode.has(p.code))));
+  for (const [id, parts] of byRule) {
+    answers.push({ test_id: id, parts: parts.map((p) => ({ name: parts.length > 1 ? p.name : byName(tests, id), test_type_code: p.code, values: [], start_from: "not_stated", note: "" })) });
+  }
+  const forAi = tests.filter((t) => !byRule.has(t.id));
+  for (const batch of local ? forAi.map((t) => [t]) : forAi.length ? [forAi] : []) {
     let out;
     try {
       out = await ask(batch);
@@ -188,28 +219,32 @@ async function readValues(requestId, { by = null, force = false } = {}) {
     const lineOf = (p) => {
       let type = p.test_type_code === "NONE" ? null : typeByCode.get(p.test_type_code);
       if (type && departmentOf(t) && type.department !== departmentOf(t)) type = null;
-      let values = Object.fromEntries((p.values || []).map((v) => [v.name, v.value]));
+      const read = Object.fromEntries((p.values || []).map((v) => [v.name, v.value]));
+      const written = writtenText(t);
+      let values = read;
       let removed = [];
-      if (local) ({ values, removed } = keepWrittenValues(values, [t.test_name, t.requested_as, t.procedure_or_category, t.special_requirements].filter(Boolean).join(" ")));
+      if (local) ({ values, removed } = keepWrittenValues(read, written));
+      const rate = PULSE_TYPES.includes(type?.code) ? pulseRateIn(written) : null;
+      if (rate) values.pulses_per_min = rate;
       if (p.start_from === "high" || p.start_from === "low") values.start_from = p.start_from;
       return {
         test_type_id: type?.id || null,
         quote_values: JSON.stringify(values),
         values_source: "ai",
-        values_note: [p.note, removed.length ? `Not in the request, left out: ${removed.map(labelOf).join(", ")}` : ""].filter(Boolean).join(" · ").slice(0, 500) || null,
+        values_note: [p.note, removed.length ? `Left out, not found in the request: ${removed.map((k) => `${labelOf(k)} (${read[k]})`).join(", ")}` : ""].filter(Boolean).join(" · ").slice(0, 500) || null,
         values_by: by,
         values_at: new Date(),
       };
     };
     const parts = isPart(t) ? r.parts.slice(0, 1) : r.parts;
+    // Not over a person's values saved while the AI was reading
+    const save = (fields) => query("UPDATE feasibility_request_tests SET ? WHERE id = ? AND NOT (values_source <=> 'person')", [fields, t.id]);
     if (parts.length === 1) {
-      await query("UPDATE feasibility_request_tests SET ? WHERE id = ?", [lineOf(parts[0]), t.id]);
+      if (!(await save(lineOf(parts[0]))).affectedRows) continue;
     } else {
       const requested = t.requested_as || t.test_name;
-      await query("UPDATE feasibility_request_tests SET ? WHERE id = ?", [
-        { ...lineOf(parts[0]), test_name: String(parts[0].name || requested).slice(0, 500), requested_as: requested },
-        t.id,
-      ]);
+      const first = await save({ ...lineOf(parts[0]), test_name: String(parts[0].name || requested).slice(0, 500), requested_as: requested });
+      if (!first.affectedRows) continue;
       for (const p of parts.slice(1)) await insertPart(t, String(p.name || requested).slice(0, 500), lineOf(p));
       split++;
     }
@@ -241,6 +276,7 @@ async function insertPart(t, name, fields = {}) {
     hours_reason: null,
     quote_qty: null,
     quote_excluded: 0,
+    accepted_values: null,
     ...fields,
   };
   if (row.quote_values && typeof row.quote_values !== "string") row.quote_values = JSON.stringify(row.quote_values);
@@ -249,6 +285,60 @@ async function insertPart(t, name, fields = {}) {
 }
 
 const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+const parsed = (json) => (typeof json === "string" ? JSON.parse(json || "{}") : json) || {};
+
+// Values the system suggested and a tester accepted, in words for the quote
+const ACCEPTED_TEXT = {
+  ...Object.fromEntries(PARAM_KEYS.map(([key, label, unit]) => [key, (v) => `${label.replace(/ \(.*\)$/, "").toLowerCase()} ${v}${unit ? ` ${unit}` : ""}`])),
+  ramp_rate: (v) => `ramp rate ${v} °C/min`,
+  axes: (v) => `${v} axes`,
+  batches: (v) => `${v} batches`,
+  units: (v) => `${v} batches`,
+  runs: (v) => `${v} batches`,
+};
+// Only those still in use: a value changed afterwards is the tester's own
+const acceptedOf = (t, values) =>
+  Object.entries(parsed(t.accepted_values))
+    .filter(([key, a]) => ACCEPTED_TEXT[key] && num(a?.value) != null && num(values[key]) === num(a.value))
+    .map(([key, a]) => ({ key, text: ACCEPTED_TEXT[key](num(a.value)), why: a.why || null }));
+
+// "ESS - Thermal Cycling" and "ESS - Random Vibration" are one kind of test each; only
+// both together need the combined vibration and temperature set-up
+const combinedOr = (name) => {
+  const vibration = /vibrat/i.test(name);
+  const cycling = /(thermal|temperature)\s*cycl/i.test(name);
+  return vibration === cycling ? "COMB" : vibration ? "VIB" : "TC";
+};
+
+// The values a line is worked out from. A person's are taken as they are; otherwise the
+// clearly written ones (rules), then the AI's that belong to this kind of test.
+function valuesOf(t, code, method) {
+  const saved = parsed(t.quote_values);
+  if (t.values_source === "person" || !method) return { values: saved, written: [] };
+  const known = new Set((PARAMS[method] || []).map(([k]) => k));
+  const text = writtenText(t);
+  const rules = writtenValues(text, code, method);
+  const rate = PULSE_TYPES.includes(code) ? pulseRateIn(text) : null;
+  if (rate) rules.pulses_per_min = rate;
+  const ai = Object.fromEntries(Object.entries(saved).filter(([k, v]) => known.has(k) && (num(v) !== 0 || /temp$/.test(k))));
+  return { values: { ...sensible(ai, text), ...rules }, written: Object.keys(rules) };
+}
+
+// Values the customer did not give that a tester can accept: the ones the lab recorded in
+// Test Durations (for the standard, else our usual), and the chamber time the customer booked
+function missingSuggestions({ d, standard, usual, text, taken }) {
+  const out = [];
+  for (const key of d?.missingKeys || []) {
+    if (taken.has(key)) continue;
+    const from = num(standard?.[key]) != null ? standard : num(usual?.[key]) != null ? usual : null;
+    if (!from) continue;
+    const value = num(from[key]);
+    out.push({ key, value, text: ACCEPTED_TEXT[key](value).replace(/^./, (c) => c.toUpperCase()), why: from === standard ? `usual for ${standard.name}` : "our usual for this test" });
+  }
+  const booked = d?.missing.length ? bookedTime(text) : null;
+  if (booked) out.push({ key: "hours", value: booked.hours, text: `${booked.hours} h`, why: booked.text });
+  return out;
+}
 
 // One line: type, price, hours and amount of a test row (saved or being edited)
 async function computeLine(t, ctx) {
@@ -259,7 +349,7 @@ async function computeLine(t, ctx) {
     const depts = departmentOf(t) ? [departmentOf(t)] : ["TS1", "TS2"];
     const codes = depts.flatMap((d) => ctx.match(t.test_name, d).codes);
     if (codes.length === 1) {
-      type = ctx.typeByCode.get(codes[0]);
+      type = ctx.typeByCode.get(codes[0] === "COMB" ? combinedOr(t.test_name) : codes[0]);
       typeBy = "name";
     }
   }
@@ -267,12 +357,13 @@ async function computeLine(t, ctx) {
   if (!type) problems.push("Test type not recognised - choose it");
   else if (!price) problems.push(`No price for ${type.name} in Test Pricing`);
 
-  const values = typeof t.quote_values === "string" ? JSON.parse(t.quote_values || "{}") : t.quote_values || {};
+  const { values, written } = valuesOf(t, type?.code, type ? ctx.methodOf.get(type.id) : null);
   const override = num(t.hours_override);
+  let d = null;
   let working = null;
   let hours = null;
   if (price?.charged_per === "hour") {
-    const d = await durationFor({ testTypeId: type.id, params: values, customerSpecOnly: true });
+    d = await durationFor({ testTypeId: type.id, params: values, customerSpecOnly: true });
     working = {
       method: d.method,
       method_label: METHODS[d.method] || d.method,
@@ -287,22 +378,63 @@ async function computeLine(t, ctx) {
       notes: d.notes,
     };
     hours = override ?? d.billedHours;
-    if (override == null && d.billedHours == null) {
-      problems.push(`Hours not worked out - ask the customer: ${d.missing.join(", ") || "the test values"}`);
-    }
   } else if (price?.charged_per === "unit") {
     if (num(t.quote_qty) == null) problems.push(`Charged per ${price.unit_label || "unit"} - enter the number of ${price.unit_label || "units"}`);
   }
   const quantity = num(t.quote_qty) ?? 1;
   const priced = price ? calculatePrice(price, { hours: hours ?? undefined, quantity }) : null;
   if (priced?.missing?.includes("purpose")) problems.push("Pre-compliance or compliance? The compliance rate is used");
-  if (t.values_note && t.values_source !== "person") problems.push(t.values_note);
 
   const qty = price?.charged_per === "hour" ? (hours == null ? null : priced.lines[0].qty) : priced ? priced.lines[0].qty : null;
-  const nabl = nablOf(t, type?.id || null, values, ctx.nabl);
+  const euts = ctx.eutsByRequest.get(t.request_id);
+  const units = unitsOf(t, euts);
+  const fit = type ? fitOf(ctx.nabl.chambersByType.get(type.id) || [], units, values, type.code) : null;
+  const nabl = nablOf(t, type?.id || null, values, ctx.nabl, euts, fit);
+  const feasibility = feasibilityOf({
+    fit,
+    units,
+    values,
+    code: type?.code,
+    typeName: type?.name,
+    text: writtenText(t),
+    method: working?.method || null,
+    usual: type ? ctx.usualOf.get(type.id) : {},
+    standard: type ? standardRuleOf(ctx.standardRules, type.id, t.standard_reference) : null,
+  });
+  // What is still missing, and the hours if the suggestions are accepted
+  let estimate = null;
+  if (d && hours == null) {
+    feasibility.suggestions.push(
+      ...missingSuggestions({
+        d,
+        standard: standardRuleOf(ctx.standardRules, type.id, t.standard_reference),
+        usual: ctx.usualOf.get(type.id),
+        text: writtenText(t),
+        taken: new Set(feasibility.suggestions.map((s) => s.key)),
+      }),
+    );
+    const fills = feasibility.suggestions.filter((s) => d.missingKeys.includes(s.key));
+    const booked = feasibility.suggestions.find((s) => s.key === "hours");
+    if (fills.length) {
+      const e = await durationFor({ testTypeId: type.id, params: { ...values, ...Object.fromEntries(fills.map((s) => [s.key, s.value])) }, customerSpecOnly: true });
+      if (e.billedHours != null) estimate = { hours: e.billedHours, with: fills.map((s) => s.text) };
+    }
+    // A ramp rate is no help while e.g. the temperature is missing: offered once it completes the hours
+    if (!estimate) feasibility.suggestions = feasibility.suggestions.filter((s) => !fills.includes(s));
+    if (!estimate && booked) estimate = { hours: booked.value, with: [booked.why] };
+    if (estimate) estimate.amount = calculatePrice(price, { hours: estimate.hours, quantity }).amount;
+    const ask = d.missing.filter((label) => !fills.some((s) => labelOf(s.key) === label));
+    problems.unshift(
+      estimate
+        ? `Hours need one more step: accept ${estimate.with.join(", ").replace(/^./, (c) => c.toLowerCase())}, or ask the customer`
+        : `Hours can't be worked out: the customer did not give ${list(ask.map((x) => x.replace(/^./, (c) => c.toLowerCase())))}`,
+    );
+  }
   if (!t.quote_excluded && !t.not_feasible) {
-    if (nabl.suggested === "not_feasible" && !nabl.by) problems.push(`Can we do it? ${nabl.reasons[0]}`);
-    else if (!nabl.status) problems.push("NABL or Non-NABL? Check and choose");
+    if (feasibility.verdict === "cannot" && nabl.by !== "person") problems.push(`Can we do it? ${feasibility.headline}`);
+    else if (feasibility.verdict === "check" && t.values_source !== "person")
+      problems.push(...feasibility.checks.filter((c) => c.state === "check").map((c) => `${c.label}: ${c.text}`));
+    if (nabl.suggested !== "not_feasible" && !nabl.status) problems.push("NABL or Non-NABL? Check and choose");
   }
   return {
     test_id: t.id,
@@ -334,20 +466,53 @@ async function computeLine(t, ctx) {
     excluded: !!t.quote_excluded,
     not_feasible: t.not_feasible || null,
     nabl,
+    feasibility,
+    accepted: acceptedOf(t, values),
     values_source: t.values_source || null,
     values_note: t.values_note || null,
     values_by_name: t.values_by_name || null,
     values_at: t.values_at || null,
+    estimate,
+    written,
     problems,
   };
 }
 
-async function context() {
-  const [types, prices, nabl] = await Promise.all([loadTypes(), loadPrices(), loadNablContext()]);
+const list = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items[0] || "the test values");
+
+// The rule of the standard asked for (the longest name found in the customer's words):
+// its values are only suggested, never used by themselves. "IEC 60068" without a part is the
+// part for this test type (dry heat = IEC 60068-2-2), if only one is recorded.
+function standardRuleOf(rules, typeId, reference) {
+  const asked = squash(reference);
+  if (!asked) return null;
+  const own = rules.filter((r) => r.test_type_id === typeId);
+  let [rule] = own.filter((r) => asked.includes(squash(r.standard))).sort((a, b) => squash(b.standard).length - squash(a.standard).length);
+  if (!rule) {
+    const family = own.filter((r) => /-\d+-\d+$/.test(r.standard) && new RegExp(`${squash(r.standard.replace(/-\d+-\d+$/, ""))}(?!\\d)`).test(asked));
+    if (family.length === 1) [rule] = family;
+  }
+  return rule ? { name: rule.standard, ...parsed(rule.params) } : null;
+}
+
+async function context(requestIds) {
+  const [types, prices, nabl, euts, rules] = await Promise.all([
+    loadTypes(),
+    loadPrices(),
+    loadNablContext(),
+    query("SELECT * FROM feasibility_request_euts WHERE request_id IN (?) ORDER BY id", [requestIds]),
+    query("SELECT test_type_id, standard, method, params FROM test_duration_rules WHERE is_active = 1"),
+  ]);
+  const eutsByRequest = new Map();
+  for (const e of euts) eutsByRequest.set(e.request_id, [...(eutsByRequest.get(e.request_id) || []), e]);
   return {
+    eutsByRequest,
     types,
     prices,
     nabl,
+    usualOf: new Map(rules.filter((r) => r.standard === "").map((r) => [r.test_type_id, parsed(r.params)])),
+    methodOf: new Map(rules.filter((r) => r.standard === "").map((r) => [r.test_type_id, r.method])),
+    standardRules: rules.filter((r) => r.standard !== ""),
     typeById: new Map(types.map((t) => [t.id, t])),
     typeByCode: new Map(types.map((t) => [t.code, t])),
     match: createMatcher(types),
@@ -365,18 +530,41 @@ const loadTests = (requestIds) =>
     [requestIds],
   );
 
+// A customer writing again names the same test differently ("Salt Spray", "Salt spray testing")
+// or only moves its dates, and it would be quoted twice. The tests of a later email are compared
+// with the earlier ones of the same type; a person decides whether it is the same.
+function markRepeats(lines, tests) {
+  const rows = new Map(tests.map((t) => [t.id, t]));
+  const seen = []; // {line, time}
+  const byTime = [...lines].sort((a, b) => new Date(rows.get(a.test_id).created_at) - new Date(rows.get(b.test_id).created_at));
+  const used = new Map(); // later email -> earlier lines already matched
+  for (const l of byTime) {
+    const t = rows.get(l.test_id);
+    if (!l.test_type_id || l.excluded || t.split_from || t.requested_as) continue;
+    const time = new Date(t.created_at).getTime();
+    const taken = used.get(time) || new Set();
+    const first = seen.find((s) => time - s.time > 60000 && s.line.test_type_id === l.test_type_id && !taken.has(s.line.test_id) && (!t.eut_id || !s.eut || s.eut === t.eut_id));
+    if (first) {
+      used.set(time, taken.add(first.line.test_id));
+      l.repeat_of = { test_id: first.line.test_id, name: first.line.name };
+      l.problems.unshift(`From a later email: may be the same test as "${first.line.name}" above. If so, leave one of them out`);
+    } else seen.push({ line: l, time, eut: t.eut_id });
+  }
+  return lines;
+}
+
 // All lines of an enquiry
 async function linesFor(requestId) {
-  const [tests, ctx] = await Promise.all([loadTests([requestId]), context()]);
+  const [tests, ctx] = await Promise.all([loadTests([requestId]), context([requestId])]);
   const lines = [];
   for (const t of tests) lines.push(await computeLine(t, ctx));
-  return lines;
+  return markRepeats(lines, tests);
 }
 
 // The lines of several enquiries (Excel export), each with its request_id
 async function linesForMany(requestIds) {
   if (!requestIds.length) return [];
-  const [tests, ctx] = await Promise.all([loadTests(requestIds), context()]);
+  const [tests, ctx] = await Promise.all([loadTests(requestIds), context(requestIds)]);
   const lines = [];
   for (const t of tests) {
     try {
@@ -435,7 +623,7 @@ async function editedFields(body) {
 // The line as it would be with these changes (not saved)
 async function previewLine(requestId, testId, body) {
   const t = await loadTest(requestId, testId);
-  return computeLine({ ...t, ...(await editedFields(body)), values_source: "person" }, await context());
+  return computeLine({ ...t, ...(await editedFields(body)), values_source: "person" }, await context([requestId]));
 }
 
 const CHANGE_LABELS = { test_type_id: "test type", quote_values: "values", hours_override: "hours", quote_qty: "quantity", quote_excluded: "left out of the quote", nabl_status: "NABL" };
@@ -447,6 +635,12 @@ const CHANGE_LABELS = { test_type_id: "test type", quote_values: "values", hours
 async function updateLine(requestId, testId, body, by) {
   const t = await loadTest(requestId, testId);
   const fields = await editedFields(body);
+  if (!("quote_values" in fields) && t.values_source !== "person") {
+    // Checked by a person from now on: keep the values that were shown
+    const line = await computeLine(t, await context([requestId]));
+    fields.quote_values = JSON.stringify(line.values);
+    if (!("test_type_id" in fields)) fields.test_type_id = line.test_type_id;
+  }
   await query("UPDATE feasibility_request_tests SET ? WHERE id = ?", [{ ...fields, values_source: "person", values_by: by, values_at: new Date() }, t.id]);
   const changed = Object.keys(fields)
     .filter((k) => CHANGE_LABELS[k])
@@ -462,6 +656,47 @@ async function updateLine(requestId, testId, body, by) {
   const workflow = require("./workflow");
   await workflow.logEvent(requestId, "test_edited", { userId: by, note: `${t.test_name}: ${changed.join(", ") || "checked"}` });
   if ("test_type_id" in fields) await workflow.refreshDepartments(requestId);
+  await rebuildDraft(requestId, by);
+  return linesFor(requestId);
+}
+
+/**
+ * Accept a value the system suggested (ramp rate, axes, batches). The suggestion is
+ * worked out again here, so only what Lab Bee really suggests can be accepted; the
+ * quotation says that it was assumed.
+ */
+async function acceptSuggestion(requestId, testId, key, by) {
+  const t = await loadTest(requestId, testId);
+  const line = await computeLine(t, await context([requestId]));
+  const s = line.feasibility.suggestions.find((x) => x.key === key);
+  if (!s) throw fail(409, "This suggestion has changed. Look at the test again.");
+  const accepted = Object.fromEntries(line.accepted.map((a) => [a.key, parsed(t.accepted_values)[a.key]]));
+  // The chamber time the customer asked for: hours, not a test value, and nothing assumed
+  const isHours = key === "hours";
+  await query("UPDATE feasibility_request_tests SET ? WHERE id = ?", [
+    {
+      test_type_id: line.test_type_id,
+      quote_values: JSON.stringify(isHours ? line.values : { ...line.values, [key]: s.value }),
+      accepted_values: JSON.stringify(isHours ? accepted : { ...accepted, [key]: { value: s.value, why: s.why } }),
+      ...(isHours ? { hours_override: s.value, hours_reason: s.why.slice(0, 255) } : {}),
+      values_source: "person",
+      values_by: by,
+      values_at: new Date(),
+    },
+    t.id,
+  ]);
+  await require("./workflow").logEvent(requestId, "test_edited", { userId: by, note: `${t.test_name}: accepted ${s.text} (${s.why})` });
+  await rebuildDraft(requestId, by);
+  return linesFor(requestId);
+}
+
+/** The customer gave the accepted value after all: no longer stated as assumed */
+async function confirmAccepted(requestId, testId, key, by) {
+  const t = await loadTest(requestId, testId);
+  const { [key]: was, ...rest } = parsed(t.accepted_values);
+  if (!was) throw fail(409, "This value is not marked as assumed any more.");
+  await query("UPDATE feasibility_request_tests SET accepted_values = ? WHERE id = ?", [JSON.stringify(rest), t.id]);
+  await require("./workflow").logEvent(requestId, "test_edited", { userId: by, note: `${t.test_name}: the customer confirmed ${ACCEPTED_TEXT[key]?.(num(was.value)) || key}` });
   await rebuildDraft(requestId, by);
   return linesFor(requestId);
 }
@@ -506,8 +741,10 @@ const toQuoteLine = (l) => ({
   standard: l.standard,
   test_type_code: l.test_type_code,
   price_code: l.price_code,
-  // Non-NABL tests say so on the quotation
-  testDescription: `${l.price_name || l.name}${l.nabl?.status === "non_nabl" ? " (Non-NABL)" : ""}`,
+  // Non-NABL tests and values we assumed are stated on the quotation
+  testDescription: `${l.price_name || l.name}${l.nabl?.status === "non_nabl" ? " (Non-NABL)" : ""}${
+    l.accepted?.length ? ` (assumed: ${l.accepted.map((a) => a.text).join(", ")})` : ""
+  }`,
   nabl: l.nabl?.status || null,
   sacNo: SAC_NO,
   duration: l.qty ?? "",
@@ -528,12 +765,15 @@ async function editorMeta() {
   return {
     types: types.map((t) => ({ id: t.id, code: t.code, name: t.name, department: t.department, charged_per: per.get(t.id) || null, method: methodOf.get(t.id) || null })),
     methods: METHODS,
-    params: Object.fromEntries(Object.entries(PARAMS).map(([m, list]) => [m, list.map(([key, label, unit, required]) => ({ key, label, unit, required: !!required }))])),
+    params: Object.fromEntries(Object.entries(PARAMS).map(([m, list]) => [m, list.map(([key, label, unit, required, only]) => ({ key, label, unit, required: !!required, only }))])),
   };
 }
 
 module.exports = {
   readValues,
+  isReading,
+  acceptSuggestion,
+  confirmAccepted,
   linesFor,
   linesForMany,
   previewLine,
