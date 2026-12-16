@@ -10,7 +10,7 @@ import SearchBar from "./SearchBar";
  * Period (all / last N days), year, month, date range and search for a table that is filtered on
  * the page, as on the dashboards. usePeriodFilter() keeps the choice; <TablePeriodFilter> shows it.
  *
- *   const pf = usePeriodFilter();
+ *   const pf = usePeriodFilter();             // all time, or usePeriodFilter(thisMonth())
  *   rows.filter((r) => pf.inPeriod(r.openDate) && pf.matches([r.jcNumber, r.company]))
  *   <TablePeriodFilter pf={pf} searchPlaceholder="JC, customer…" />
  */
@@ -25,6 +25,7 @@ const PERIODS = [
   [365, "Last 12 months"],
 ];
 const ALL = { kind: "days", days: 0 };
+const samePeriod = (a, b) => ["kind", "days", "year", "month", "from", "to"].every((k) => a[k] === b[k]);
 
 // Years to choose from: the years job cards were opened in, else this year back to 2023
 function useYears() {
@@ -36,14 +37,21 @@ function useYears() {
     };
     axios
       .get(`${serverBaseAddress}/api/getJCDateOptions`)
-      .then((r) => (r.data?.years?.length ? setYears(r.data.years.map(Number)) : fallback()))
+      // this year is always there (a page can start on it)
+      .then((r) =>
+        r.data?.years?.length
+          ? setYears([...new Set([new Date().getFullYear(), ...r.data.years.map(Number)])].sort((a, b) => b - a))
+          : fallback()
+      )
       .catch(fallback);
   }, []);
   return years;
 }
 
+/** initial: the period the page starts with, and goes back to when the filters are cleared */
 export function usePeriodFilter(initial = ALL) {
-  const [filter, setFilter] = useState(initial);
+  const [start] = useState(initial);
+  const [filter, setFilter] = useState(start);
   const [search, setSearch] = useState("");
 
   // the period as from / to dates (null: open-ended)
@@ -82,13 +90,15 @@ export function usePeriodFilter(initial = ALL) {
         ? `${filter.month ? `${MONTHS[filter.month - 1]} ` : ""}${filter.year}`
         : `${dayjs(filter.from).format("DD MMM YYYY")} – ${dayjs(filter.to).format("DD MMM YYYY")}`;
 
-  const active = !(filter.kind === "days" && !filter.days) || !!text;
+  const active = !samePeriod(filter, start) || !!text;
   const reset = () => {
-    setFilter(ALL);
+    setFilter(start);
     setSearch("");
   };
+  const isAllTime = !from && !to;
+  const showAllTime = () => setFilter(ALL);
 
-  return { filter, setFilter, search, setSearch, from, to, inPeriod, matches, label, active, reset };
+  return { start, isAllTime, showAllTime, filter, setFilter, search, setSearch, from, to, inPeriod, matches, label, active, reset };
 }
 
 export default function TablePeriodFilter({ pf, searchPlaceholder = "Search…", dateLabel }) {
@@ -162,7 +172,7 @@ export default function TablePeriodFilter({ pf, searchPlaceholder = "Search…",
             if (!r?.startDate || !r?.endDate) return;
             choose({ kind: "range", from: dayjs(r.startDate).format("YYYY-MM-DD"), to: dayjs(r.endDate).format("YYYY-MM-DD") });
           }}
-          onClickDateRangeSelectClearButton={() => setFilter(ALL)}
+          onClickDateRangeSelectClearButton={() => setFilter(pf.start)}
         />
       </Grid>
       <Grid item xs={12} md={4}>

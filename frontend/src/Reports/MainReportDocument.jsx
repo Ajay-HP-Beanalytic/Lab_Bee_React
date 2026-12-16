@@ -12,6 +12,7 @@ import { endOfTheReportLine } from "./EndOfReportText";
 import { breaksIntoNextParagraph, pageBreakParagraph, tableNumbering } from "./Report_Functions/docxHelpers";
 import { pageBreaksOf } from "./reportLayouts";
 import { embedDocuments } from "./Report_Functions/embeddedDocuments";
+import { keepPicturesSharp } from "./Report_Functions/pictureQuality";
 
 /**
  * Convert image URL to base64 data URL
@@ -174,7 +175,7 @@ export const GenerateReportDocument = async (comprehensiveData, reportConfig = {
     });
 
     // the graph Word files go in as they are
-    const blob = await embedDocuments(await Packer.toBlob(doc), embeds);
+    const blob = await keepPicturesSharp(await embedDocuments(await Packer.toBlob(doc), embeds));
 
     // Format: YYYYMMDD_HHMM (IST), when there is no report number yet
     const now = new Date();

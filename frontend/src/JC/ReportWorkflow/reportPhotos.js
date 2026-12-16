@@ -2,8 +2,8 @@ import axios from "axios";
 import { serverBaseAddress } from "../../Pages/APIPage";
 import { PHOTO_PLACES } from "../../Reports/reportLayouts";
 
-// Report photos: prepared in the browser (turned upright, big phone photos shrunk), stored on
-// the server per report, and loaded as data URLs when a report is generated.
+// Report photos: prepared in the browser (turned upright, big phone photos shrunk; graphs are
+// never shrunk), stored on the server per report, and loaded as data URLs when a report is generated.
 
 export const PHASES = PHOTO_PLACES;
 
@@ -71,14 +71,74 @@ export async function preparePhoto(file) {
   };
 }
 
-/** A graph or test document ready to upload: an image (as a photo) or a Word file (the server turns .doc into .docx) */
+const MAX_GRAPH_BYTES = 25 * 1024 * 1024; // the server's limit for one file
+
+// How a JPG is turned (EXIF orientation, 1 = upright): Word ignores it when the report is made
+const jpegOrientation = async (file) => {
+  const v = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+  if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return 1;
+  try {
+    let at = 2;
+    while (at + 4 < v.byteLength) {
+      const marker = v.getUint16(at);
+      if ((marker & 0xff00) !== 0xff00 || marker === 0xffda) return 1;
+      if (marker === 0xffe1 && v.getUint32(at + 4) === 0x45786966) {
+        const tiff = at + 10;
+        const little = v.getUint16(tiff) === 0x4949;
+        const ifd = tiff + v.getUint32(tiff + 4, little);
+        const n = v.getUint16(ifd, little);
+        for (let i = 0; i < n; i++) {
+          const entry = ifd + 2 + i * 12;
+          if (v.getUint16(entry, little) === 0x0112) return v.getUint16(entry + 8, little) || 1;
+        }
+        return 1;
+      }
+      at += 2 + v.getUint16(at + 2);
+    }
+  } catch {
+    // cut-off or odd EXIF data: taken as upright
+  }
+  return 1;
+};
+
+/**
+ * A graph image ready to upload, with the quality it came with: a JPG or PNG goes up exactly as
+ * it is. Only what Word can't show as it is gets redrawn, at full size: other formats as PNG
+ * (no loss), a phone photo lying on its side as a JPG of the best quality.
+ */
+async function prepareGraphImage(file) {
+  if (/\.(heic|heif)$/i.test(file.name) || /heic|heif/i.test(file.type)) {
+    throw new Error(`${file.name}: HEIC photos can't be used. Save the graph as PNG or JPG.`);
+  }
+  if (!/^image\/(jpeg|png|webp|bmp|gif)$/i.test(file.type)) throw new Error(`${file.name}: not an image (PNG or JPG) or a Word file`);
+  const bmp = await loadBitmap(file);
+  const width = bmp.width;
+  const height = bmp.height;
+  const isJpeg = /jpeg/i.test(file.type);
+  const asItIs = /png/i.test(file.type) || (isJpeg && (await jpegOrientation(file)) === 1);
+  const out = { file, name: file.name, width, height, small: Math.max(width, height) < SMALL_EDGE, resized: false };
+  if (!asItIs) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d").drawImage(bmp, 0, 0);
+    out.file = await new Promise((resolve) => (isJpeg ? canvas.toBlob(resolve, "image/jpeg", 1) : canvas.toBlob(resolve, "image/png")));
+    out.name = `${file.name.replace(/\.[^.]+$/, "")}.${isJpeg ? "jpg" : "png"}`;
+  }
+  bmp.close?.();
+  if (!out.file) throw new Error(`${file.name}: this image can't be read`);
+  if (out.file.size > MAX_GRAPH_BYTES) throw new Error(`${file.name}: the file is too big (25 MB at most)`);
+  return out;
+}
+
+/** A graph or test document ready to upload: an image (kept as sharp as it is) or a Word file (the server turns .doc into .docx) */
 export async function prepareGraphFile(file) {
   if (/\.docx?$/i.test(file.name)) {
-    if (file.size > 25 * 1024 * 1024) throw new Error(`${file.name}: the file is too big (25 MB at most)`);
+    if (file.size > MAX_GRAPH_BYTES) throw new Error(`${file.name}: the file is too big (25 MB at most)`);
     return { file, name: file.name };
   }
   if (/\.pdf$/i.test(file.name)) throw new Error(`${file.name}: a PDF can't be copied into the report. Add its pages as images, or the Word file.`);
-  return preparePhoto(file);
+  return prepareGraphImage(file);
 }
 
 export const listPhotos = (testDetailId) =>

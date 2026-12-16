@@ -15,6 +15,7 @@ Backend/FilesUploaded/
 # Claude Code files
 .claude/
 CLAUDE.md
+HANDOFF.md
 
 # Enquiry email attachments (customer documents)
 rfq-files/

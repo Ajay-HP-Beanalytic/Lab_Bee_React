@@ -589,6 +589,10 @@ async function getSettings() {
         ? saved.docControl
         : {}),
     },
+    // who is printed as Prepared / Reviewed / Authorized (signatory ids); null: worked out per report
+    signers: Object.fromEntries(
+      SLOTS.map((slot) => [slot, parseInt(saved.signers?.[slot]) || null]),
+    ),
   };
   settingsCache = { at: Date.now(), value };
   return value;
@@ -3296,6 +3300,7 @@ async function listSignatories(req) {
   return {
     canManage: me.canManage,
     users,
+    shown: (await getSettings()).signers,
     signatories: rows.map((r) => ({
       id: r.id,
       name: r.name,
@@ -3346,10 +3351,82 @@ async function saveSignatory(req) {
       signature_data: sig?.data || null,
     });
   const id = parseInt(req.params.id);
-  if (id)
+  if (id) {
     await query("UPDATE ts1_report_signatories SET ? WHERE id = ?", [row, id]);
-  else await query("INSERT INTO ts1_report_signatories SET ?", [row]);
+    if (!row.is_active) await notShown(id, me);
+  } else await query("INSERT INTO ts1_report_signatories SET ?", [row]);
   return { ok: true };
+}
+
+async function saveShownSigners(signers, me) {
+  await query(
+    "INSERT INTO ts1_report_settings (k, v, updated_by) VALUES ('signers', ?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v), updated_by = VALUES(updated_by)",
+    [JSON.stringify(signers), me.name],
+  );
+  settingsCache = null;
+}
+
+// A signatory deleted or made inactive is no longer the one printed on reports
+async function notShown(id, me) {
+  settingsCache = null;
+  const { signers } = await getSettings();
+  if (!SLOTS.some((slot) => signers[slot] === id)) return;
+  await saveShownSigners(
+    Object.fromEntries(
+      SLOTS.map((slot) => [slot, signers[slot] === id ? null : signers[slot]]),
+    ),
+    me,
+  );
+}
+
+// PUT { prepared, reviewed, authorized }: the signatory printed in each place on new reports
+// (null: automatic). Places not sent stay as they are.
+async function setShownSigners(req) {
+  const me = await whoIs(req);
+  if (!me.canManage)
+    throw fail(
+      403,
+      "Only Admin, the Quality team and the Lab Manager can change signatories",
+    );
+  const b = req.body || {};
+  settingsCache = null;
+  const signers = { ...(await getSettings()).signers };
+  for (const slot of SLOTS) {
+    if (b[slot] === undefined) continue;
+    const id = parseInt(b[slot]) || null;
+    if (id) {
+      const [p] = await query(
+        "SELECT id FROM ts1_report_signatories WHERE id = ? AND is_active = 1",
+        [id],
+      );
+      if (!p) throw fail(400, `Pick an active signatory for "${SLOT_TEXT[slot]}"`);
+    }
+    signers[slot] = id;
+  }
+  await saveShownSigners(signers, me);
+  return { shown: signers };
+}
+
+// Issued reports keep the names they were signed with, so a signatory can be deleted any time.
+// The last one stays: a final can't be made without signatories.
+async function deleteSignatory(req) {
+  const me = await whoIs(req);
+  if (!me.canManage)
+    throw fail(
+      403,
+      "Only Admin, the Quality team and the Lab Manager can change signatories",
+    );
+  const id = parseInt(req.params.id);
+  const all = await query("SELECT id FROM ts1_report_signatories");
+  if (!all.some((p) => p.id === id)) throw fail(404, "Signatory not found");
+  if (all.length === 1)
+    throw fail(
+      409,
+      "This is the only signatory. Add another one before deleting this one.",
+    );
+  await query("DELETE FROM ts1_report_signatories WHERE id = ?", [id]);
+  await notShown(id, me);
+  return { deleted: true };
 }
 
 async function listItems(req) {
@@ -3802,6 +3879,8 @@ function ts1ReportWorkflowAPIs(app, { tablesReady = false } = {}) {
   app.get("/api/ts1/report-signatories", handle(listSignatories));
   app.post("/api/ts1/report-signatories", handle(saveSignatory));
   app.put("/api/ts1/report-signatories/:id", handle(saveSignatory));
+  app.delete("/api/ts1/report-signatories/:id", handle(deleteSignatory));
+  app.put("/api/ts1/report-signers", handle(setShownSigners));
   app.get("/api/ts1/checklist-items", handle(listItems));
   app.post("/api/ts1/checklist-items", handle(saveItem));
   app.put("/api/ts1/checklist-items/:id", handle(saveItem));

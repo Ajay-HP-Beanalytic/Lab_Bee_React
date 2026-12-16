@@ -2127,7 +2127,7 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
       const me = await ts2SlotUser(req);
       const [jobcards] = await db.promise().query(
         `SELECT id, jcNumber, companyName, jcStatus, jcIncharge, jcOpenDate FROM emi_jobcards
-          ORDER BY (jcStatus IN ('Close', 'Closed')), id DESC LIMIT 300`,
+          ORDER BY (jcStatus IN ('Close', 'Closed')), id DESC LIMIT 3000`,
       );
       res.json({ canCreateJc: canMakeTs2Jc(me), jobcards });
     } catch (err) {
@@ -2135,8 +2135,8 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
     }
   });
 
-  // PUT { jcNumber }: the booking joins that job card ("" = let it go). A job card with no slot
-  // booking ID gets this one.
+  // PUT { jcNumber }: the booking joins that job card, leaving the one it was in ("" = only let it
+  // go). A job card with no slot booking ID gets this one.
   app.put("/api/emi-slot/:booking_id/jc", async (req, res) => {
     let connection;
     try {
@@ -2150,12 +2150,18 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
       const [slots] = await connection.query("SELECT jc_number FROM emi_slot_table WHERE booking_id = ? FOR UPDATE", [bookingId]);
       if (!slots.length) throw Object.assign(new Error(`Slot booking ${bookingId} not found`), { status: 404 });
       const was = slots[0].jc_number || "";
+      // the job card the booking leaves no longer shows it as its slot booking ID
+      const letGo = async () => {
+        const [jcs] = await connection.query("SELECT id FROM emi_jobcards WHERE jcNumber = ? AND slotBookingId = ?", [was, bookingId]);
+        if (jcs.length) {
+          await connection.query("UPDATE emi_jobcards SET slotBookingId = NULL WHERE id = ?", [jcs[0].id]);
+          await logAuditTrail("emi_jobcards", jcs[0].id, was, "slotBookingId", "UPDATE", bookingId, "", me.user.name, me.role, me.department, req.ip);
+        }
+      };
       if (jcNumber) {
         const [jcs] = await connection.query("SELECT id, slotBookingId FROM emi_jobcards WHERE jcNumber = ?", [jcNumber]);
         if (!jcs.length) throw Object.assign(new Error(`Job card ${jcNumber} not found`), { status: 404 });
-        if (was && was !== jcNumber) {
-          throw Object.assign(new Error(`This booking already belongs to job card ${was}. Remove it from that job card first.`), { status: 409 });
-        }
+        if (was && was !== jcNumber) await letGo();
         await connection.query("UPDATE emi_slot_table SET jc_number = ?, lastUpdatedBy = ? WHERE booking_id = ?", [jcNumber, me.user.name, bookingId]);
         if (!jcs[0].slotBookingId) {
           await connection.query("UPDATE emi_jobcards SET slotBookingId = ? WHERE id = ?", [bookingId, jcs[0].id]);
@@ -2163,11 +2169,7 @@ function emiJobcardsAPIs(app, io, labbeeUsers) {
         }
       } else if (was) {
         await connection.query("UPDATE emi_slot_table SET jc_number = NULL, lastUpdatedBy = ? WHERE booking_id = ?", [me.user.name, bookingId]);
-        const [jcs] = await connection.query("SELECT id FROM emi_jobcards WHERE jcNumber = ? AND slotBookingId = ?", [was, bookingId]);
-        if (jcs.length) {
-          await connection.query("UPDATE emi_jobcards SET slotBookingId = NULL WHERE id = ?", [jcs[0].id]);
-          await logAuditTrail("emi_jobcards", jcs[0].id, was, "slotBookingId", "UPDATE", bookingId, "", me.user.name, me.role, me.department, req.ip);
-        }
+        await letGo();
       }
       await connection.commit();
       res.json({ bookingId, jcNumber: jcNumber || null });

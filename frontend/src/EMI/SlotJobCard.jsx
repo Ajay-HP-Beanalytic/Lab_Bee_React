@@ -1,17 +1,13 @@
 // TS2 slot booking <-> job card.
 //
-// While booking, anyone may suggest the job card owner (JC Incharge) and supporting staff; the
-// usual allocation rules apply when the job card is saved (the Lab Manager(EMI), the Lab Incharge
-// or Administration assign; others may take a job card with no owner). From a booking, someone
-// with TS2 job cards opens a new job card filled in from it, or adds the booking to an existing
-// job card (several bookings may share one, e.g. pre-compliance then compliance). Once a booking
-// has a job card, the owner is the job card's.
+// Job cards are made on the job card page; here a booking is only linked to one. In the booking's
+// details someone with TS2 job cards chooses its job card number, changes it or clears it (several
+// bookings may share one, e.g. pre-compliance then compliance). While booking, anyone may note who
+// should own the job card; once a booking has a job card, the owner is the job card's.
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import { Alert, Autocomplete, Box, Button, Chip, Divider, Grid, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Autocomplete, Box, Button, Chip, Divider, Grid, Stack, TextField, Typography, createFilterOptions } from "@mui/material";
 import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
-import NoteAddIcon from "@mui/icons-material/NoteAdd";
-import LinkIcon from "@mui/icons-material/Link";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import { toast } from "react-toastify";
 import { serverBaseAddress } from "../Pages/APIPage";
@@ -44,7 +40,7 @@ export function useTs2People() {
   return people;
 }
 
-/** Whether this user can make TS2 job cards, and the job cards a booking can join */
+/** Whether this user works with TS2 job cards (may link bookings), and the job cards a booking can join */
 export function useSlotJcOptions(reloadKey) {
   const [options, setOptions] = useState({ canCreateJc: false, jobcards: [] });
   useEffect(() => {
@@ -87,8 +83,8 @@ export function SlotOwnerFields({ people, watch, setValue, linkedJc }) {
       ) : (
         <>
           <Typography variant="body2" color="text.secondary" mb={1.5}>
-            Who will own the job card for this booking. It is a suggestion: it becomes the owner when the job card is opened
-            from this booking (the Lab Manager(EMI), the Lab Incharge or Administration assign the owner).
+            Who should own the job card for this booking. It is a suggestion, shown on the booking until a job card is linked (the
+            Lab Manager(EMI), the Lab Incharge or Administration assign the owner on the job card).
           </Typography>
           <Grid container spacing={2}>
             <Grid item xs={12} md={5}>
@@ -131,25 +127,34 @@ export function SlotOwnerFields({ people, watch, setValue, linkedJc }) {
   );
 }
 
-/**
- * The job card part of a booking's details: open its job card, or make one from the booking /
- * add the booking to an existing job card.
- */
-export function SlotJobCardBox({ booking, jcOptions, onCreate, onOpen, onChanged }) {
-  const [adding, setAdding] = useState(false);
-  const [pick, setPick] = useState(null);
-  const [busy, setBusy] = useState(false);
-  if (!booking) return null;
-  const { canCreateJc, jobcards } = jcOptions;
-  const linked = booking.jc_number;
+// The list can be long: the first 100 matches are shown, typing narrows it
+const filterJobcards = createFilterOptions({ limit: 100, stringify: (j) => `${j.jcNumber} ${j.companyName || ""}` });
 
-  const link = async (jcNumber) => {
+/** The job card part of a booking's details: choose, change or clear its job card number, and open it */
+export function SlotJobCardBox({ booking, jcOptions, onOpen, onChanged }) {
+  const linked = booking?.jc_number || "";
+  const [pick, setPick] = useState(linked); // the number chosen ("": none)
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setPick(linked), [booking?.id, linked]);
+
+  // job cards of the same company first; the linked one is always in the list
+  const { canCreateJc: canLink, jobcards } = jcOptions;
+  const options = useMemo(() => {
+    const company = String(booking?.company_name || "").trim().toLowerCase();
+    const same = (j) => !!company && String(j.companyName || "").trim().toLowerCase() === company;
+    const list = [...jobcards].sort((a, b) => same(b) - same(a));
+    if (linked && !list.some((j) => j.jcNumber === linked)) {
+      list.unshift({ jcNumber: linked, companyName: "", jcStatus: booking.jc_status, jcIncharge: booking.jc_incharge });
+    }
+    return list;
+  }, [jobcards, booking, linked]);
+  if (!booking) return null;
+
+  const save = async () => {
     setBusy(true);
     try {
-      await axios.put(`${serverBaseAddress}/api/emi-slot/${encodeURIComponent(booking.id)}/jc`, { jcNumber });
-      toast.success(jcNumber ? `Booking added to job card ${jcNumber}` : `Booking removed from job card ${linked}`);
-      setAdding(false);
-      setPick(null);
+      await axios.put(`${serverBaseAddress}/api/emi-slot/${encodeURIComponent(booking.id)}/jc`, { jcNumber: pick });
+      toast.success(pick ? `Booking ${booking.id} linked to job card ${pick}` : `Booking ${booking.id} is no longer linked to job card ${linked}`);
       onChanged?.();
     } catch (err) {
       toast.error(err.response?.data?.message || "Could not change the booking's job card");
@@ -158,12 +163,6 @@ export function SlotJobCardBox({ booking, jcOptions, onCreate, onOpen, onChanged
     }
   };
 
-  // job cards of the same company first
-  const company = String(booking.company_name || "").trim().toLowerCase();
-  const sorted = [...jobcards].sort(
-    (a, b) => (String(b.companyName || "").trim().toLowerCase() === company) - (String(a.companyName || "").trim().toLowerCase() === company),
-  );
-
   return (
     <Box sx={{ px: 2, pb: 1 }}>
       <Divider sx={{ mb: 1.5 }} />
@@ -171,83 +170,61 @@ export function SlotJobCardBox({ booking, jcOptions, onCreate, onOpen, onChanged
         Job card
       </Typography>
       {linked ? (
-        <>
-          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap mb={1}>
-            <Chip color="primary" label={linked} />
-            {booking.jc_status && <Chip size="small" variant="outlined" label={booking.jc_status} />}
-            <Typography variant="body2">
-              Owner: <b>{booking.jc_incharge || "not assigned yet"}</b>
-            </Typography>
-          </Stack>
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            {booking.jc_id && (
-              <Button size="small" variant="contained" startIcon={<OpenInNewIcon />} onClick={() => onOpen?.(booking.jc_id)}>
-                Open job card
-              </Button>
-            )}
-            {canCreateJc && (
-              <Button size="small" color="inherit" disabled={busy} onClick={() => link("")}>
-                Remove from this job card
-              </Button>
-            )}
-          </Stack>
-        </>
-      ) : (
-        <>
-          <Typography variant="body2" color="text.secondary" mb={1}>
-            No job card yet.
-            {booking.jc_owner ? (
-              <>
-                {" "}
-                Suggested owner: <b>{booking.jc_owner}</b>
-                {booking.jc_support_staff ? ` (supporting: ${splitNames(booking.jc_support_staff).join(", ")})` : ""}.
-              </>
-            ) : null}
+        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap mb={1}>
+          <Chip color="primary" label={linked} />
+          {booking.jc_status && <Chip size="small" variant="outlined" label={booking.jc_status} />}
+          <Typography variant="body2">
+            Owner: <b>{booking.jc_incharge || "not assigned yet"}</b>
           </Typography>
-          {canCreateJc ? (
-            <>
-              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                <Button size="small" variant="contained" startIcon={<NoteAddIcon />} onClick={() => onCreate?.(booking.id)}>
-                  Create job card
-                </Button>
-                <Button size="small" variant="outlined" startIcon={<LinkIcon />} onClick={() => setAdding((v) => !v)}>
-                  Add to an existing job card
-                </Button>
-              </Stack>
-              {adding && (
-                <Stack direction="row" spacing={1} mt={1.5} alignItems="center">
-                  <Autocomplete
-                    size="small"
-                    sx={{ flex: 1, minWidth: 260 }}
-                    options={sorted}
-                    value={pick}
-                    onChange={(e, v) => setPick(v)}
-                    getOptionLabel={(j) => `${j.jcNumber} - ${j.companyName || ""}`}
-                    isOptionEqualToValue={(a, b) => a.jcNumber === b.jcNumber}
-                    renderOption={(props, j) => (
-                      <li {...props} key={j.jcNumber}>
-                        <Box>
-                          <b>{j.jcNumber}</b> {j.companyName}
-                          <Typography variant="caption" color="text.secondary" display="block">
-                            {[j.jcStatus, j.jcIncharge && `Owner: ${j.jcIncharge}`].filter(Boolean).join(" · ")}
-                          </Typography>
-                        </Box>
-                      </li>
-                    )}
-                    renderInput={(params) => <TextField {...params} label="Job card" placeholder="Search number or company" />}
-                  />
-                  <Button variant="contained" disabled={!pick || busy} onClick={() => link(pick.jcNumber)}>
-                    Add
-                  </Button>
-                </Stack>
-              )}
-            </>
-          ) : (
-            <Typography variant="caption" color="text.secondary">
-              Someone with access to TS2 job cards can open the job card from this booking.
-            </Typography>
+          {booking.jc_id && (
+            <Button size="small" startIcon={<OpenInNewIcon />} onClick={() => onOpen?.(booking.jc_id)}>
+              Open job card
+            </Button>
           )}
-        </>
+        </Stack>
+      ) : (
+        <Typography variant="body2" color="text.secondary" mb={1}>
+          No job card linked yet.
+          {booking.jc_owner ? (
+            <>
+              {" "}
+              Suggested owner: <b>{booking.jc_owner}</b>
+              {booking.jc_support_staff ? ` (supporting: ${splitNames(booking.jc_support_staff).join(", ")})` : ""}.
+            </>
+          ) : null}
+        </Typography>
+      )}
+      {canLink ? (
+        <Stack direction="row" spacing={1} mt={1.5} alignItems="center">
+          <Autocomplete
+            size="small"
+            sx={{ flex: 1, minWidth: 220 }}
+            options={options}
+            filterOptions={filterJobcards}
+            value={options.find((j) => j.jcNumber === pick) || null}
+            onChange={(e, v) => setPick(v?.jcNumber || "")}
+            getOptionLabel={(j) => [j.jcNumber, j.companyName].filter(Boolean).join(" - ")}
+            isOptionEqualToValue={(a, b) => a.jcNumber === b.jcNumber}
+            renderOption={(props, j) => (
+              <li {...props} key={j.jcNumber}>
+                <Box>
+                  <b>{j.jcNumber}</b> {j.companyName}
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    {[j.jcStatus, j.jcIncharge && `Owner: ${j.jcIncharge}`].filter(Boolean).join(" · ")}
+                  </Typography>
+                </Box>
+              </li>
+            )}
+            renderInput={(params) => <TextField {...params} label="Job card number" placeholder="Search number or company" />}
+          />
+          <Button variant="contained" disabled={busy || pick === linked} onClick={save}>
+            {linked && !pick ? "Unlink" : "Save"}
+          </Button>
+        </Stack>
+      ) : (
+        <Typography variant="caption" color="text.secondary">
+          Someone with access to TS2 job cards can link the job card here.
+        </Typography>
       )}
     </Box>
   );

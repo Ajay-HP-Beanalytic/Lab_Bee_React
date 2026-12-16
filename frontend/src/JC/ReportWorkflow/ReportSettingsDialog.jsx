@@ -37,6 +37,12 @@ const WHO = [
   ["reviewer", "Quality team / Lab Manager"],
   ["lab_manager", "Lab Manager only"],
 ];
+// Who is printed when nobody is chosen for the place
+const AUTOMATIC = {
+  prepared: "Automatic: who prepared it on the job card, else who usually signs",
+  reviewed: "Automatic: who reviewed it on the job card, else who usually signs",
+  authorized: "Automatic: who usually signs",
+};
 const SLOT_TEXT = { prepared: "Prepared by", reviewed: "Reviewed by", authorized: "Authorized signature" };
 
 // Read a picked image as a data URL (PNG / JPG, up to 600 KB)
@@ -208,7 +214,7 @@ function ChecklistTab({ canManage }) {
 }
 
 function SignatoriesTab({ canManage }) {
-  const [data, setData] = useState({ signatories: [], users: [] });
+  const [data, setData] = useState({ signatories: [], users: [], shown: {} });
   const [editing, setEditing] = useState(null);
   const load = useCallback(
     () =>
@@ -235,12 +241,77 @@ function SignatoriesTab({ canManage }) {
       toast.error(errorText(e));
     }
   };
+  const setActive = async (p, isActive) => {
+    try {
+      // signature left out: the image stays as it is
+      await axios.put(`${serverBaseAddress}/api/ts1/report-signatories/${p.id}`, { ...p, signature: undefined, isActive });
+    } catch (e) {
+      toast.error(errorText(e));
+    }
+    load();
+  };
+  const remove = async (p) => {
+    const reviews = p.canReview && p.userName ? ` ${p.userName} may no longer be able to review reports.` : "";
+    if (!window.confirm(`Delete ${p.name} and the signature image? Reports already issued stay as they are.${reviews}`)) return;
+    try {
+      await axios.delete(`${serverBaseAddress}/api/ts1/report-signatories/${p.id}`);
+      toast.success(`${p.name} deleted`);
+    } catch (e) {
+      toast.error(errorText(e));
+    }
+    load();
+  };
+  const show = async (slot, id) => {
+    try {
+      const r = await axios.put(`${serverBaseAddress}/api/ts1/report-signers`, { [slot]: id || null });
+      setData((d) => ({ ...d, shown: r.data.shown }));
+      toast.success("Saved. New drafts use it.");
+    } catch (e) {
+      toast.error(errorText(e));
+    }
+  };
+  const active = data.signatories.filter((p) => p.isActive);
 
   return (
     <Box>
+      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+          Shown on reports
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          The names printed on the first page of new drafts. They are also picked first when the final is made, where they can still be changed.
+        </Typography>
+        <Stack spacing={2}>
+          {Object.entries(SLOT_TEXT).map(([slot, label]) => (
+            <TextField
+              key={slot}
+              select
+              size="small"
+              fullWidth
+              label={label}
+              disabled={!canManage}
+              value={active.some((p) => p.id === data.shown?.[slot]) ? data.shown[slot] : ""}
+              onChange={(e) => show(slot, e.target.value)}
+              SelectProps={{ displayEmpty: true }}
+              InputLabelProps={{ shrink: true }}
+            >
+              <MenuItem value="">{AUTOMATIC[slot]}</MenuItem>
+              {active.map((p) => (
+                <MenuItem key={p.id} value={p.id}>
+                  {p.name}
+                  {p.designation ? ` (${p.designation})` : ""}
+                </MenuItem>
+              ))}
+            </TextField>
+          ))}
+        </Stack>
+      </Paper>
+      <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+        Signatories
+      </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
         The people who sign final reports. Their signature image is printed on the final report only (never on drafts).
-        Link a person to their Lab Bee login so they can review reports.
+        Link a person to their Lab Bee login so they can review reports. Switch off the ones who should not be offered on reports.
       </Typography>
       {canManage && !editing && (
         <Button size="small" startIcon={<AddIcon />} onClick={() => setEditing({ name: "", designation: "", canReview: true, isActive: true })}>
@@ -352,9 +423,17 @@ function SignatoriesTab({ canManage }) {
             </Typography>
           </Box>
           {canManage && (
-            <IconButton size="small" onClick={() => setEditing({ ...p })} title="Edit">
-              <EditIcon fontSize="small" />
-            </IconButton>
+            <>
+              <Tooltip title={p.isActive ? "Active: can be chosen on reports" : "Not active: not offered on reports"}>
+                <Switch size="small" checked={p.isActive} onChange={(e) => setActive(p, e.target.checked)} inputProps={{ "aria-label": `${p.name} active` }} />
+              </Tooltip>
+              <IconButton size="small" onClick={() => setEditing({ ...p })} title="Edit">
+                <EditIcon fontSize="small" />
+              </IconButton>
+              <IconButton size="small" color="error" onClick={() => remove(p)} title="Delete">
+                <DeleteIcon fontSize="small" />
+              </IconButton>
+            </>
           )}
         </Stack>
       ))}

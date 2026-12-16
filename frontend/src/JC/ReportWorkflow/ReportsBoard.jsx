@@ -46,6 +46,7 @@ import { AmendOlderDialog } from "./Amendments";
 import ReportPanel from "./ReportPanel";
 import FinalReleaseBox from "./FinalReleaseBox";
 import TablePeriodFilter, { usePeriodFilter } from "../../common/TablePeriodFilter";
+import { thisMonth } from "../Dashboards/dashboardParts";
 
 const ACTIVE = ["to_prepare", "prepared", "in_review", "returned", "reviewed", "draft_sent", "changes_requested", "accepted"];
 const byDue = (a, b) => {
@@ -350,7 +351,7 @@ export default function ReportsBoard() {
   const [perPage, setPerPage] = useState(25);
   const [settings, setSettings] = useState(false);
   const [amendOlder, setAmendOlder] = useState(false);
-  const pf = usePeriodFilter();
+  const pf = usePeriodFilter(thisMonth());
   const openId = parseInt(params.get("open")) || null;
 
   // finished reports back to the start of the chosen period (all time: 10 years)
@@ -380,15 +381,19 @@ export default function ReportsBoard() {
   const lists = useMemo(() => {
     // The date the period is about: the issue date (Issued), else when the report started
     const dateOf = (r, t) => (t === "issued" ? r.issueDate : r.startedAt || r.endDate || r.stageSince);
-    const inView = (r, t) =>
-      inPeriod(dateOf(r, t)) &&
+    const found = (r) =>
       matches([r.jcNumber, r.company, r.testName, r.reportNumber, r.ulrNumber, r.updatedBy, r.reportType, STAGE_TEXT[r.stage], WAITS_TEXT[r.waitsOn]]);
-    const mine = all.filter((r) => r.waitingOnMe && r.stage !== "final_issued" && inView(r, "mine")).sort(byDue);
-    const progress = all.filter((r) => ACTIVE.includes(r.stage) && inView(r, "progress")).sort(byDue);
+    const inView = (r, t) => inPeriod(dateOf(r, t)) && found(r);
+    const allMine = all.filter((r) => r.waitingOnMe && r.stage !== "final_issued" && found(r));
+    const allProgress = all.filter((r) => ACTIVE.includes(r.stage) && found(r));
+    const mine = allMine.filter((r) => inView(r, "mine")).sort(byDue);
+    const progress = allProgress.filter((r) => inView(r, "progress")).sort(byDue);
     const issued = all
       .filter((r) => ["final_issued", "withdrawn"].includes(r.stage) && inView(r, "issued"))
       .sort((a, b) => String(b.issueDate || "").localeCompare(String(a.issueDate || "")));
-    return { mine, progress, issued };
+    // open reports outside the chosen period: said on the page, so none is forgotten
+    const outside = { mine: allMine.length - mine.length, progress: allProgress.length - progress.length };
+    return { mine, progress, issued, outside };
   }, [all, inPeriod, matches]);
 
   const rows = useMemo(() => {
@@ -467,7 +472,7 @@ export default function ReportsBoard() {
           <SummaryTile
             label="In progress"
             value={lists.progress.length}
-            note="All open reports"
+            note={pf.isAllTime ? "All open reports" : pf.label}
             selected={tab === "progress" && !overdueOnly}
             onClick={() => {
               setOverdueOnly(false);
@@ -553,6 +558,24 @@ export default function ReportsBoard() {
             are set in Settings.
           </Alert>
         )}
+        {/* the period hides reports: open ones from before it, or older ones a search could find */}
+        {data &&
+          !pf.isAllTime &&
+          (pf.search.trim() || lists.outside[tab] > 0) && (
+            <Alert
+              severity={lists.outside[tab] > 0 ? "warning" : "info"}
+              sx={{ m: 1.5, alignItems: "center" }}
+              action={
+                <Button color="inherit" size="small" onClick={pf.showAllTime}>
+                  Show all time
+                </Button>
+              }
+            >
+              {lists.outside[tab] > 0
+                ? `${lists.outside[tab]} more open report${lists.outside[tab] === 1 ? "" : "s"}${tab === "mine" ? " waiting on you" : ""} outside ${pf.label}.`
+                : `Only ${pf.label} is searched.`}
+            </Alert>
+          )}
         {/* a search looks in the open tab only: say where else it found reports (e.g. a report
             with the customer is not in My work) */}
         {pf.search.trim() &&
@@ -607,7 +630,7 @@ export default function ReportsBoard() {
               {rows.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={7} sx={{ py: 4, textAlign: "center", color: "text.secondary" }}>
-                    {filtersOn ? "No reports match the filters." : tab === "mine" ? "Nothing is waiting on you." : "No reports"}
+                    {filtersOn ? "No reports match the filters." : `${tab === "mine" ? "Nothing is waiting on you" : "No reports"}${pf.isAllTime ? "" : ` in ${pf.label}`}.`}
                   </TableCell>
                 </TableRow>
               )}

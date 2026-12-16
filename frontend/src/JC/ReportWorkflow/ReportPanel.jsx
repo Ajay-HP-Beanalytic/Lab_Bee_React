@@ -193,7 +193,9 @@ function MakeFinal({ report, disabled, reason, onDone }) {
         if (!live) return;
         const active = (r.data.signatories || []).filter((p) => p.isActive);
         setPeople(active);
-        setSigners(Object.fromEntries(SLOTS.map(([slot], i) => [slot, (active.find((p) => p.defaultSlot === slot) || active[i] || active[0])?.id || ""])));
+        // the one chosen in Settings ("Shown on reports"), else who usually signs there
+        const shown = r.data.shown || {};
+        setSigners(Object.fromEntries(SLOTS.map(([slot], i) => [slot, (active.find((p) => p.id === shown[slot]) || active.find((p) => p.defaultSlot === slot) || active[i] || active[0])?.id || ""])));
       })
       .catch(() => {});
     return () => {

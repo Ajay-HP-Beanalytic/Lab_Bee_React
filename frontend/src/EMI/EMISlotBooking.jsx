@@ -1133,7 +1133,6 @@ const EMISlotBooking = () => {
           <SlotJobCardBox
             booking={selectedEvent}
             jcOptions={jcOptions}
-            onCreate={(bookingId) => navigate("/emi_jobcard", { state: { fromSlot: bookingId } })}
             onOpen={(jcId) => navigate(`/emi_jobcard/${jcId}`)}
             onChanged={() => {
               handleCloseModal();

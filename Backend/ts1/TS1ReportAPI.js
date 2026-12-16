@@ -346,17 +346,19 @@ const handle = (fn) => async (req, res) => {
   }
 };
 
-// Names and designations on a draft's first page, from Reports > Settings > Signatories:
+// Names and designations on a draft's first page, from Reports > Settings > Signatories: the
+// person picked there for the place ("Shown on reports"). When nobody is picked (Automatic):
 // Prepared / Reviewed By the test row's person when they are on the list, else the slot's
 // default signatory (the first in list order, as the final issue picks it); Authorized: the
 // default. The final puts the people picked at issue (with their signatures) in their place.
 async function draftSigners(row) {
   const people = await query(
-    "SELECT name, designation, default_slot FROM ts1_report_signatories WHERE is_active = 1 ORDER BY sort_order, id",
+    "SELECT id, name, designation, default_slot FROM ts1_report_signatories WHERE is_active = 1 ORDER BY sort_order, id",
   ).catch(() => []);
+  const { signers: shown } = await require("./TS1ReportWorkflowAPI").getSettings();
   const key = (v) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
   const pick = (slot, fromRow) => {
-    const p = (fromRow && people.find((x) => key(x.name) === key(fromRow))) || people.find((x) => x.default_slot === slot);
+    const p = people.find((x) => x.id === shown[slot]) || (fromRow && people.find((x) => key(x.name) === key(fromRow))) || people.find((x) => x.default_slot === slot);
     return p ? { name: p.name, designation: p.designation || "" } : { name: "", designation: "" };
   };
   return {

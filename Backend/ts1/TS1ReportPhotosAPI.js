@@ -9,7 +9,8 @@ const { fail } = require("./jobcardRows");
 // Photos of a TS1 report, kept on the server so every draft (and the builder's live preview)
 // uses them without uploading again. Each photo has a phase (before / setup / an axis / during / after),
 // an optional group (a serial number, an axis, a sub-test...), a caption, its size on the page
-// and its place in the order. The browser shrinks big phone photos before uploading.
+// and its place in the order. The browser shrinks big phone photos before
+// uploading (never graphs: they keep the quality they came with).
 // Graphs and test documents are kept the same way in the "graph" phase: an image or a Word file
 // (e.g. the vibration controller's report), portrait or landscape, printed after the photos of
 // its group or at the end of the report.

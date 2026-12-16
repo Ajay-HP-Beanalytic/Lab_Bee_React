@@ -61,18 +61,26 @@ function slotBookingAPIs(app, io, labbeeUsers) {
   // can tick or untick them; by default every chamber is shown). Stored as the hidden ones so a
   // new chamber in the calibration list shows up on its own.
   const SLOT_LABS = ["ts1", "emi"];
-  const hiddenReady = db
-    .promise()
-    .query(
+  // Names are compared exactly (utf8mb4_bin): the calibration list can have two that differ only
+  // in capitals ("... 01 TO 08" / "... 01 to 08"), which a normal column refuses as duplicates
+  const EXACT_NAME = "VARCHAR(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL";
+  const prepareHidden = async () => {
+    const q = (sql) => db.promise().query(sql).then(([rows]) => rows);
+    await q(
       `CREATE TABLE IF NOT EXISTS slot_booking_hidden_chambers (
         lab VARCHAR(10) NOT NULL,
-        chamber VARCHAR(150) NOT NULL,
+        chamber ${EXACT_NAME},
         hidden_by VARCHAR(100) NULL,
         hidden_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (lab, chamber)
       ) COMMENT='Chambers / equipment not shown in slot booking'`,
-    )
-    .catch((err) => console.error("slot_booking_hidden_chambers table error:", err));
+    );
+    const [column] = await q("SHOW FULL COLUMNS FROM slot_booking_hidden_chambers LIKE 'chamber'");
+    if (column?.Collation !== "utf8mb4_bin") {
+      await q(`ALTER TABLE slot_booking_hidden_chambers MODIFY chamber ${EXACT_NAME}`);
+    }
+  };
+  const hiddenReady = prepareHidden().catch((err) => console.error("slot_booking_hidden_chambers table error:", err));
 
   const slotUser = async (req) => {
     const { accessOf } = require("./access/accessControl");
@@ -106,7 +114,7 @@ function slotBookingAPIs(app, io, labbeeUsers) {
       await conn.beginTransaction();
       await conn.query("DELETE FROM slot_booking_hidden_chambers WHERE lab = ?", [lab]);
       if (hidden.length) {
-        await conn.query("INSERT INTO slot_booking_hidden_chambers (lab, chamber, hidden_by) VALUES ?", [hidden.map((c) => [lab, c, access.user.name])]);
+        await conn.query("INSERT INTO slot_booking_hidden_chambers (lab, chamber, hidden_by) VALUES ? ON DUPLICATE KEY UPDATE chamber = VALUES(chamber)", [hidden.map((c) => [lab, c, access.user.name])]);
       }
       await conn.commit();
       res.json({ hidden });

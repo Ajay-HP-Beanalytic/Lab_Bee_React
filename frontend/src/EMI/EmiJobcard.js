@@ -47,7 +47,7 @@ export default function EmiJobcard() {
   const { id } = useParams(); // Get jcId from the URL
 
   const navigate = useNavigate();
-  // a new job card opened from a TS2 slot booking ("Create job card" on the booking)
+  // a new job card opened from a TS2 slot booking (the booking page no longer has a button for it)
   const location = useLocation();
   const fromSlot = !id ? location.state?.fromSlot || "" : "";
 

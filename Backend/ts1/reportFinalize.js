@@ -573,8 +573,34 @@ async function finalizeReport(buffer, { issueDateText, version = 1, signers = []
     }
     zip.file("[Content_Types].xml", types);
   }
+  await keepPicturesSharp(zip);
   const out = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
   return { buffer: out, warnings };
+}
+
+// Word shrinks pictures when it saves a file and when it makes the PDF, unless the file says not
+// to ("Do not compress images in file", High fidelity): graphs stay as sharp as uploaded.
+// Same as keepPicturesSharp in frontend Reports/Report_Functions/pictureQuality.js.
+async function keepPicturesSharp(zip) {
+  const file = zip.file("word/settings.xml");
+  if (!file) return;
+  let xml = (await file.async("string"))
+    .replace(/<w:settings([^>]*)\/>/, "<w:settings$1></w:settings>")
+    .replace(/<w:doNotAutoCompressPictures(?:\s[^>]*)?\/>/g, "")
+    .replace(/<w14:defaultImageDpi(?:\s[^>]*)?\/>/g, "");
+  // Word is strict about the order: before these when they are there, else at the end
+  const before = xml.match(/<(?:w:(?:forceUpgrade|captions|readModeInkLockDown|smartTagType|shapeDefaults|doNotEmbedSmartTags|decimalSymbol|listSeparator)|sl:schemaLibrary|w14:|w15:|w16)/);
+  const at = before ? before.index : xml.lastIndexOf("</w:settings>");
+  if (at < 0) return;
+  xml = `${xml.slice(0, at)}<w:doNotAutoCompressPictures/>${xml.slice(at)}`;
+  // only where Word's 2010 names are declared and may be skipped by other programs
+  if (/xmlns:w14=/.test(xml) && /mc:Ignorable="[^"]*\bw14\b/.test(xml)) {
+    const dpi = '<w14:defaultImageDpi w14:val="32767"/>';
+    const later = xml.match(/<w14:(?:discardImageEditingData|conflictMode)|<w15:|<w16/);
+    const end = later ? later.index : xml.lastIndexOf("</w:settings>");
+    xml = `${xml.slice(0, end)}${dpi}${xml.slice(end)}`;
+  }
+  zip.file("word/settings.xml", xml);
 }
 
 /**
@@ -593,6 +619,7 @@ async function amendDraft(buffer, amendment) {
   if (!parts.some((p) => p.name === "word/document.xml")) throw new Error("This is not a Word report");
   const warnings = applyAmendment(parts, amendment, { withMarker: true });
   for (const part of parts) zip.file(part.name, part.xml);
+  await keepPicturesSharp(zip);
   return { buffer: await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }), warnings };
 }
 
